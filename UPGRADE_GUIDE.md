@@ -1,6 +1,6 @@
 # UPGRADE_GUIDE.md — 給接收端 AI Agent 的安全無痛升級協議
 
-> 適用版本：`v0.14.1`（封裝時間 `2026-12-16 04:39:25`）｜資料結構版本：`schemaVersion = 1`
+> 適用版本：`v0.14.1`（封裝時間 `2026-12-16 05:22:21`）｜資料結構版本：`schemaVersion = 1`
 > ⚠️ **重要修復提醒**：`v0.12.0` 及以前版本均存在已知 Bug（排程模組開關未在後端生效、Windows 黑框閃現、日記自動 `/compact` 假壓縮），**強烈建議所有 `<= v0.12.0` 用戶升級至 `v0.14.1`**。
 
 如果你是正在幫用戶升級既有 `agy_webui/` 的 AI Agent，請嚴格遵守檔案分層紅線，並先閱讀下方 **`v0.12.0` 升級決策樹**，再使用 **「⚡ 方式 A：智慧三方分類升級（自動判斷用戶有沒有魔改過！）」**，完全不必浪費時間盲目逐檔重讀。
@@ -42,33 +42,6 @@
 ---
 
 ## ⚡ 方式 A：智慧三方分類升級（推薦！1 秒分辨有無魔改）
-
-### 本次異動檔案總覽（從 `v0.14.0` 升至 `v0.14.1`）
-- 新增 **0** 個模組 ｜ 更新 **23** 個核心檔 ｜ 維持不變 **47** 個核心檔（不變的檔案完全不必碰）
-- **有更新的核心檔**：
-  - `agy_webui/acp_pool.py`
-  - `agy_webui/analytics_engine.py`
-  - `agy_webui/chatrooms_engine.py`
-  - `agy_webui/discord_bridge.py`
-  - `agy_webui/local_harness.py`
-  - `agy_webui/media_asr.py`
-  - `agy_webui/media_ocr.py`
-  - `agy_webui/media_prep.py`
-  - `agy_webui/openai_client.py`
-  - `agy_webui/ops_engine.py`
-  - `agy_webui/reddit_radar.py`
-  - `agy_webui/scheduler.py`
-  - `agy_webui/server.py`
-  - `agy_webui/smoke_test.py`
-  - `agy_webui/static/agy_common.js`
-  - `agy_webui/static/analytics.js`
-  - `agy_webui/static/chat_dock.js`
-  - `agy_webui/static/chatrooms.js`
-  - `agy_webui/static/discord_settings.js`
-  - `agy_webui/static/file_preview_studio.js`
-  - `agy_webui/static/local_canvas_drawer.js`
-  - `agy_webui/static/personas.js`
-  - `agy_webui/video_prep_jobs.py`
 
 `VERSION.json` 同時內附 **舊版基準 SHA256 (`prevSha256`)** 與 **新版 SHA256 (`sha256`)**，請直接執行以下 3 步：
 

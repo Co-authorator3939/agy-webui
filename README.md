@@ -1,56 +1,138 @@
-# AGY WebUI Shell v0.14.1（純淨可攜版）
+<div align="center">
 
-> ⚠️ **版本公告（強烈建議升級）**：`v0.12.0` 及以前的所有版本均已標記存在已知 Bug（包含：**後端排程器未檢查模組開關導致關閉排程仍於背景偷跑**、**Windows 下 `agy.exe` 自動更新與工具執行閃現黑框**、**日記自動壓縮誤走 `-p` 模式未實際觸發 CHECKPOINT**）。若你目前使用 `v0.12.0` 或更早版本，請務必升級至 **`v0.14.1`**！
+# AGY WebUI
 
-- **封裝時間**：`2026-12-16 04:39:25`
-- **架構特性**：零外部依賴（純 Python 3.10+ 標準函式庫 + 原生 HTML/CSS/JS），已通過自動化隱私洩漏門禁與回歸快篩。
-- **授權條款**：[Apache-2.0](./LICENSE)
+**Zero-dependency, localhost-first WebUI workbench for Antigravity CLI (`agy`)**
 
-## 平台支援狀態
-| 作業系統 | 狀態 | 說明 |
+ACP multi-session chat · Free web search & CDP radar · Scheduled briefings · Local OpenAI-compatible LLMs · Zero-dependency Discord bridge
+
+**English** · [繁體中文](./README.zh-TW.md)
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Zero_(stdlib)-2ea44f.svg)](#prerequisites)
+[![Release](https://img.shields.io/badge/Release-v0.14.1-purple.svg)](./CHANGELOG.md)
+
+</div>
+
+---
+
+## Why AGY WebUI?
+
+AGY WebUI wraps the **Antigravity CLI (`agy`)** into a fast, modular browser workbench without requiring `pip install`, Node.js, or any frontend build step. Everything runs on pure **Python 3.10+ stdlib** and vanilla HTML/CSS/JS, designed to stay fast, auditable, and strictly localhost-first.
+
+### Key Features
+
+- **Zero External Dependencies**: Runs out of the box on Python 3.10+ stdlib with zero npm/bundler overhead and zero external CDN calls.
+- **ACP Multi-Session Chat Workbench**: Parallel conversation sessions, streaming reasoning & tool-call cards, rich file preview studio, pinned messages, quote annotations, and slash commands (`/compact`, `/usage`, etc.).
+- **12 Modular Extensions** (toggleable in `⚙️ Settings`; starts in a clean neutral workspace by default):
+  1. **Analytics & Quota** — token/quota usage charts, tool-call and subagent telemetry (with automatic secret redaction)
+  2. **Background Tasks & Process Monitor** — live ACP/local job tracker and scoped workspace process inspector
+  3. **Knowledge Memory** — local searchable memory store across sessions
+  4. **Scheduler & Daily Briefings** — cron-like scheduled tasks, GitHub release/RSS watchers, and automated news digests
+  5. **System Overview** — health checks, storage diagnostics, and dependency probe
+  6. **Video Prep** — `ffmpeg` frame extraction + optional offline CPU speech-to-text (`sherpa-onnx`) & OCR (`rapidocr`)
+  7. **Handoff Queue** — structured cross-session task queue
+  8. **Local OpenAI-Compatible LLM** — connect `llama.cpp`, `Ollama`, or `LM Studio` with workspace-jailed tools
+  9. **Free Web Search & CDP Radar** — keyless web search + headless/incognito Chrome CDP radar for community monitoring
+  10. **Persona Profiles** — customizable assistant profiles and workspace templates
+  11. **Multi-Agent Chatrooms** — collaborative multi-model rooms with media support
+  12. **Floating Chat Dock** — quick side-by-side chat overlay
+- **Zero-Dependency Discord Bridge**: Pure Python stdlib Discord Gateway v10 + REST bridge (disabled by default until configured; supports `AGY_DISCORD_BOT_TOKEN`).
+- **Defense-in-Depth Localhost Security**: `127.0.0.1`-only binding by default, `X-AGY-Token` CSRF + `Host`/`Origin` validation, per-hop `3xx` private-IP SSRF guard, 39-key child process env whitelist, `_redact_secrets()` output scrubbing, and workspace-jailed local LLM tools.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Browser UI (Vanilla HTML/CSS/JS)"] <-->|"127.0.0.1:8765 + X-AGY-Token"| SRV["agy_webui/server.py (Python stdlib)"]
+    SRV <--> ACP["ACP Pool (agy CLI)"]
+    SRV <--> LOC["Local LLM Client (llama.cpp / Ollama / LM Studio)"]
+    SRV <--> WEB["Free Web Search & Incognito CDP Radar"]
+    SRV <--> SCH["Scheduler & Daily Briefings"]
+    SRV <--> DC["Discord Bridge (Gateway v10, optional)"]
+    SRV <--> DATA["agy_webui/data/ (Local State, Git-ignored)"]
+```
+
+---
+
+## Platform Support
+
+| Platform | Status | Notes |
 | --- | --- | --- |
-| **Windows 10 / 11** | ✅ 主要開發與實測平台 | 日常主力開發與完整驗證環境 |
-| **Linux** | 🧪 已做相容適配 | 已完成 POSIX 跨平台防護（歡迎回報實測問題） |
-| **macOS** | ⚪ 未經實機測試 | 理論相容（Best-effort，歡迎社群測試與 PR） |
-- **⚡ 給已裝前版的朋友（智慧差分升級）**：本版共更新 **23 個核心檔**（其餘核心檔 100% 相同）。直接把本資料夾交給你的 Agent，照 [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) 的「方式 A」跑 1 行指令即可自動分辨哪些檔未魔改可直接覆蓋、哪些檔有自訂需精準合併！
+| **Windows 10 / 11** | ✅ Tested | Primary development & daily-driver platform (`start_webui.bat`) |
+| **Linux** | 🧪 Experimental | POSIX-hardened (`start_webui.sh`, no Win32 import crashes); feedback & PRs welcome! |
+| **macOS** | ⚪ Untested | Should work on Python 3.10+ (`start_webui.sh`), but not yet verified on real hardware |
 
-## 前置需求（剛安裝 AGY CLI 的新朋友請看這裡）
-1. 已安裝並登入 **Antigravity CLI (`agy`)**（可先在終端機測試 `agy --version` 確認可執行）。
-2. 已安裝 **Python 3.10+**（核心功能**完全不需 `pip install`** 任何套件，也不需 Node.js）。
-3. **純選配外部依賴（非系統預附、本壓縮檔未內附；不裝也能 100% 正常使用核心對話）**：
-   - **影片抽幀／內嵌字幕／轉檔（`videoPrep` 模組，分享版預設關閉）**：需另行安裝 `ffmpeg`：
+---
+
+## Prerequisites
+
+1. **Antigravity CLI (`agy`)** installed and signed in (verify with `agy --version`).
+2. **Python 3.10+** (no `pip install` or Node.js required for core features).
+3. **Optional external tools** (not bundled; core chat works 100% without them):
+   - **Video frame extraction (`videoPrep`)** — `ffmpeg`:
      - Windows: `winget install Gyan.FFmpeg`
-     - macOS: `brew install ffmpeg`
      - Ubuntu/Debian: `sudo apt install ffmpeg`
-   - **影片本機 CPU 離線語音聽寫／畫面 OCR 校正（0 雲端額度）**：選配 `pip install sherpa-onnx`（聽寫）與 `pip install rapidocr Pillow`（PP-OCRv6 畫面 OCR），皆純 CPU 運行、未安裝時自動結構化略過，完全不報錯。
-   - **高速全文檢索 `rg` (`ripgrep`)**：CLI / Agent 大型專案搜尋加速選配：
+     - macOS: `brew install ffmpeg`
+   - **Fast full-text search** — `ripgrep` (`rg`):
      - Windows: `winget install BurntSushi.ripgrep.MSVC`
-     - macOS: `brew install ripgrep`
      - Ubuntu/Debian: `sudo apt install ripgrep`
-   - **本地 OpenAI 相容模型（`llama.cpp` / `Ollama` / `LM Studio`）**：可於右上角 `⚙️ 設定` 開啟「本地 OpenAI 模型」與「本地隨堂解惑 × 免費聯網查證」模組（嚴守 Zero-Local-First：沒有本地模型時所有雲端功能完全不受影響）。
-   - **Discord 機器人橋接器（選配，零外部依賴）**：純 Python stdlib 直連 Discord Gateway v10 與 REST API，未填 Bot Token 預設停用不連線；可於右上角 `⚙️ 設定` 隨時啟用，或透過環境變數 `AGY_DISCORD_BOT_TOKEN` 注入憑證。
-   - 右上角 **⚙️ 設定** 內建 `🔍 本機外部依賴偵測` 條，開啟即即時顯示 `ffmpeg`、`sherpa-onnx`、`rapidocr`、`rg` 與本地模型是否就緒。
+     - macOS: `brew install ripgrep`
+   - **Offline CPU Video ASR / OCR (zero cloud quota)** — `pip install sherpa-onnx` and `pip install rapidocr Pillow` (gracefully skipped when absent).
+   - **Local LLM** — any OpenAI-compatible server (`llama.cpp`, `Ollama`, `LM Studio`), zero-local-first (cloud features work identically without it).
 
-## 快速啟動
-- **Windows**：雙擊 `start_webui.bat`，或執行：
+Open `⚙️ Settings` in the WebUI to view live dependency status via the built-in dependency probe.
+
+---
+
+## Quick Start
+
+### Option 1: Git Clone
+
+```bash
+git clone https://github.com/saltfish-OuO/agy-webui.git
+cd agy-webui
+```
+
+- **Windows**: Double-click `start_webui.bat`, or run:
   ```powershell
-  python agy_webui/server.py --cwd "<你的工作目錄>" --port 8765
+  python agy_webui/server.py --cwd "<your-workspace-path>" --port 8765
   ```
-- **macOS / Linux**：
+- **Linux / macOS**:
   ```bash
   chmod +x start_webui.sh
   ./start_webui.sh
   ```
-- 可透過環境變數 `AGY_WEBUI_PORT` 自訂埠號，啟動後用瀏覽器開啟 `http://127.0.0.1:8765/`。
-- 首次開箱預設為清爽的**專業中性精簡模式**，並提供 **12 個可拆卸擴充模組**（`profile.example.json`：額度與數據分析、後台任務與本機程序監視窗、知識記憶庫、排程與早報、系統總覽、影片抽幀預處理、跨端委託單、本地模型、本地隨堂解惑、角色檔案館、多 Agent 討論室、懸浮聊天小窗），皆可於右上角 **⚙️ 設定** 隨時一鍵開關。
 
-## 安全模型與免責聲明
-- 本專案設計為**本機單人開發工作台**，預設僅綁定 `127.0.0.1`（非 loopback 綁定預設拒絕啟動，需顯式設定 `AGY_ALLOW_REMOTE=1` 並自行前置認證代理）。
-- 本地模型檔案工具預設鎖定於當前授權工作區（`is_relative_to`），`run_command` 預設僅放行唯讀安全指令白名單。
-- 詳見 [SECURITY.md](./SECURITY.md) 與 [LICENSE](./LICENSE)（Apache-2.0）。
+### Option 2: Download Release Archive
 
-## 首次使用或交給你的 Agent 升級
-- **首次客製**：請你的 Agent 閱讀 [AGENT_HANDOFF.md](./AGENT_HANDOFF.md)。
-- **從舊版無痛升級（自動偵測有無魔改）**：把本資料夾丟進你的工作區，直接請你的 Agent 依照 [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) 升級（嚴格保留你的 `agy_webui/data/` 個人紀錄與設定！）。
-- **新版亮點**：詳見 [CHANGELOG.md](./CHANGELOG.md)。
-- **本機驗證**：隨時可跑 `python agy_webui/smoke_test.py` 進行 5 秒健康快篩。
+Download the latest `agy_webui_shell_v0.14.1_*.zip` from [GitHub Releases](https://github.com/saltfish-OuO/agy-webui/releases), extract it, and run `start_webui.bat` (Windows) or `./start_webui.sh` (Linux/macOS).
+
+Then open **`http://127.0.0.1:8765/`** in your browser. Set `AGY_WEBUI_PORT` to customize the port, or `AGY_DATA_DIR` to customize the local data directory.
+
+### Health Check
+
+```bash
+python agy_webui/smoke_test.py
+```
+
+---
+
+## Security & Privacy
+
+- Built as a **single-user localhost workbench** (`127.0.0.1`). For remote access, keep loopback binding and use **Tailscale**, **Cloudflare Tunnel + Access**, or **SSH port forwarding** rather than exposing ports directly.
+- Local LLM file tools default to workspace-only access and read-only whitelisted commands.
+- See [SECURITY.md](./SECURITY.md) for the full security model and vulnerability reporting, and [LICENSE](./LICENSE) (**Apache-2.0**).
+
+---
+
+## Upgrading & Documentation
+
+- **Agent-assisted customization**: Ask your coding agent to read [AGENT_HANDOFF.md](./AGENT_HANDOFF.md).
+- **Non-destructive upgrade** (preserves your `agy_webui/data/`): Follow [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) using the SHA-256 manifest in `VERSION.json`.
+- **Release notes**: See [CHANGELOG.md](./CHANGELOG.md) (`v0.14.1`, built `2026-12-16 05:22:21`).
+
+> **Note for `<= v0.12.0` users**: Versions `v0.12.0` and earlier had known bugs (scheduler ignoring module toggles, Windows console flash on tool runs, and diary compact misfire). Upgrading to `v0.14.1` is strongly recommended.
