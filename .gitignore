@@ -1,0 +1,34 @@
+# Private runtime data, configs, tokens & user media
+agy_webui/data/*
+!agy_webui/data/.gitkeep
+agy_webui/uploads/
+agy_webui/tools/
+agy_webui/static/avatars/
+profile.json
+local_provider.json
+local_llm_config.json
+gemini_api_config.json
+discord_config.json
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.db
+*.sqlite
+*.sqlite3
+*.tmp
+
+# Python caches & backups
+__pycache__/
+*.py[cod]
+*$py.class
+*.bak
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

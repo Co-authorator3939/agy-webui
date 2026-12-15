@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "uiTheme": "neutral",
+  "modules": {
+    "analytics": true,
+    "bgTasksDock": true,
+    "handoffQueue": false,
+    "memory": false,
+    "scheduler": false,
+    "ops": false,
+    "videoPrep": false,
+    "localLlm": false,
+    "localExplain": false,
+    "personas": false,
+    "chatrooms": false,
+    "chatDock": false
+  },
+  "localLlmName": "本地 OpenAI v1 模型 (Ollama / llama.cpp / vLLM)",
+  "localLlmBaseUrl": "http://127.0.0.1:11434/v1",
+  "cdpPort": 9222,
+  "dshBridgeName": "選配跨機橋接服務",
+  "dshBridgeUrl": "",
+  "blackoutWindows": []
+}
