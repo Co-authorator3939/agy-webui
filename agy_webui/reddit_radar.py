@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Zero-Cloud Multi-Source Heat Radar v2 (Deep-Read CDP + 256K Story Memory + Natural Forgetting + Local Strata).
 
-Pure Python 3.12 stdlib + workspace `cdp_core.BrowserClient`.
+Pure Python 3.10+ stdlib + workspace `cdp_core.BrowserClient`.
 Architecture v2:
 1. Stage 1A (Isolated Background CDP Scrape): Opens ONE isolated background Chrome CDP tab
    (`activate=False`), scrapes configured Reddit subreddits + optional custom web forums,

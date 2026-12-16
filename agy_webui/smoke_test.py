@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """AGY WebUI 5-Second Zero-Token Smoke Test & Regression Guard.
 
-Pure Python 3.12 stdlib. Run anytime after code edits:
+Pure Python 3.10+ stdlib. Run anytime after code edits:
     python agy_webui/smoke_test.py
 
 Checks:
@@ -42,14 +42,23 @@ def iter_source_files() -> list[Path]:
             continue
         if p.suffix.lower() in (".py", ".js", ".html", ".css"):
             out.append(p)
+    cdp_dir = APP_DIR.parent / "cdp_core"
+    if cdp_dir.is_dir():
+        for p in sorted(cdp_dir.glob("*.py")):
+            if p.is_file():
+                out.append(p)
     return out
 
 
 def check_py_compile() -> tuple[bool, str]:
     py_files = sorted(APP_DIR.glob("*.py"))
+    cdp_dir = APP_DIR.parent / "cdp_core"
+    if cdp_dir.is_dir():
+        py_files.extend(sorted(cdp_dir.glob("*.py")))
     for p in py_files:
         py_compile.compile(str(p), doraise=True)
-    return True, f"Compiled {len(py_files)} Python modules cleanly"
+        ast.parse(p.read_text(encoding="utf-8"), filename=str(p), feature_version=(3, 10))
+    return True, f"Compiled {len(py_files)} Python modules cleanly (Py3.10+ AST OK)"
 
 
 def check_import_cycles() -> tuple[bool, str]:
@@ -238,10 +247,15 @@ def check_source_privacy() -> tuple[bool, str]:
             continue
         if p.name == ".env" or p.name.startswith(".env.") or p.suffix.lower() in scan_exts:
             candidates.append(p)
-    # Also scan top-level release files when running inside an exported clean shell repo
+    # Also scan cdp_core/ and top-level release files when present
     repo_root = APP_DIR.parent
+    cdp_dir = repo_root / "cdp_core"
+    if cdp_dir.is_dir():
+        for p in sorted(cdp_dir.glob("*.py")):
+            if p.is_file():
+                candidates.append(p)
     if (repo_root / "VERSION.json").is_file():
-        for top_name in ("README.md", "CHANGELOG.md", "SECURITY.md", "UPGRADE_GUIDE.md", "AGENT_HANDOFF.md", "VERSION.json", "start_webui.bat", "start_webui.sh", ".env"):
+        for top_name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "SECURITY.md", "UPGRADE_GUIDE.md", "AGENT_HANDOFF.md", "VERSION.json", "start_webui.bat", "start_webui.sh", ".env"):
             tp = repo_root / top_name
             if tp.is_file():
                 candidates.append(tp)

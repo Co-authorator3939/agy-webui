@@ -1,4 +1,4 @@
-# AGENT_HANDOFF.md — 給接手 AGY Agent 的快速上手指南 (v0.14.1)
+# AGENT_HANDOFF.md — 給接手 AGY Agent 的快速上手指南 (v0.14.2)
 
 你正在接手一套**零外部依賴**的 Antigravity CLI (`agy acp`) 本機 WebUI 外殼。
 所有既有用戶資料與內網位址都已清空，開箱預設為清爽的「專業中性精簡模式」，並可在右上角 **⚙️ 設定** 隨時啟用進階模組。

@@ -8,7 +8,7 @@
 >
 > 以上問題皆已於 **`v0.12.1+`** 完整修復，請舊版用戶優先升級！
 
-## v0.14.1 (2026-12-16 11:56:54) — 開源發布前 50 連掃終極硬化（全部 11 項阻斷清零）
+## v0.14.2 (2026-12-16 19:06:11) — 開源發布前 50 連掃終極硬化（全部 11 項阻斷清零）
 - **🔒 憑證與環境變數零縫隙隔離**：
   - `server.py` 與 `.gitignore` 補齊實際設定檔 `local_provider.json`（及頂層 `gemini_api_config.json` / `discord_config.json` / `*.key` / `*.pem` / `*.db`）。
   - `discord_bridge.py`：環境變數 `AGY_DISCORD_BOT_TOKEN` 注入之憑證於儲存其他設定時不再明文落盤。

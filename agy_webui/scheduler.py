@@ -1052,17 +1052,19 @@ class TaskScheduler:
         theme_cfg = NEWS_DAILY_THEMES.get(wday, NEWS_DAILY_THEMES[0])
         topics, surprise_topic = self._pick_news_topics(yday)
 
+        q_agy = urllib.parse.quote('"Google Antigravity" OR "Varun Mohan" OR "Gemini 4 Carbon"')
+        q_ai = urllib.parse.quote('"Claude 5.5" OR "Claude Opus 5.5" OR "Claude Sonnet 5.5" OR "Gemini 4"')
         feeds: list[tuple[str, str, int]] = [
             ("Google科技頭條", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=zh-TW&gl=TW&ceid=TW:zh-Hant", 6),
             ("iThome資安開發", "https://www.ithome.com.tw/rss", 5),
             (
                 "EN:Antigravity/Gemini",
-                f"https://news.google.com/rss/search?q={urllib.parse.quote('\"Google Antigravity\" OR \"Varun Mohan\" OR \"Gemini 4 Carbon\"')}&hl=en-US&gl=US&ceid=US:en",
+                f"https://news.google.com/rss/search?q={q_agy}&hl=en-US&gl=US&ceid=US:en",
                 4,
             ),
             (
                 "EN:Claude/AI模型快訊",
-                f"https://news.google.com/rss/search?q={urllib.parse.quote('\"Claude 5.5\" OR \"Claude Opus 5.5\" OR \"Claude Sonnet 5.5\" OR \"Gemini 4\"')}&hl=en-US&gl=US&ceid=US:en",
+                f"https://news.google.com/rss/search?q={q_ai}&hl=en-US&gl=US&ceid=US:en",
                 4,
             ),
             *theme_cfg.get("extraFeeds", []),

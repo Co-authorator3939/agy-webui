@@ -1,7 +1,7 @@
 # UPGRADE_GUIDE.md — 給接收端 AI Agent 的安全無痛升級協議
 
-> 適用版本：`v0.14.1`（封裝時間 `2026-12-16 11:56:54`）｜資料結構版本：`schemaVersion = 1`
-> ⚠️ **重要修復提醒**：`v0.12.0` 及以前版本均存在已知 Bug（排程模組開關未在後端生效、Windows 黑框閃現、日記自動 `/compact` 假壓縮），**強烈建議所有 `<= v0.12.0` 用戶升級至 `v0.14.1`**。
+> 適用版本：`v0.14.2`（封裝時間 `2026-12-16 19:06:11`）｜資料結構版本：`schemaVersion = 1`
+> ⚠️ **重要修復提醒**：`v0.12.0` 及以前版本均存在已知 Bug（排程模組開關未在後端生效、Windows 黑框閃現、日記自動 `/compact` 假壓縮），**強烈建議所有 `<= v0.12.0` 用戶升級至 `v0.14.2`**。
 
 如果你是正在幫用戶升級既有 `agy_webui/` 的 AI Agent，請嚴格遵守檔案分層紅線，並先閱讀下方 **`v0.12.0` 升級決策樹**，再使用 **「⚡ 方式 A：智慧三方分類升級（自動判斷用戶有沒有魔改過！）」**，完全不必浪費時間盲目逐檔重讀。
 
@@ -43,6 +43,13 @@
 
 ## ⚡ 方式 A：智慧三方分類升級（推薦！1 秒分辨有無魔改）
 
+### 本次異動檔案總覽（從 `v0.14.2` 升至 `v0.14.2`）
+- 新增 **0** 個模組 ｜ 更新 **3** 個核心檔 ｜ 維持不變 **71** 個核心檔（不變的檔案完全不必碰）
+- **有更新的核心檔**：
+  - `agy_webui/reddit_radar.py`
+  - `agy_webui/smoke_test.py`
+  - `cdp_core/browser.py`
+
 `VERSION.json` 同時內附 **舊版基準 SHA256 (`prevSha256`)** 與 **新版 SHA256 (`sha256`)**，請直接執行以下 3 步：
 
 1. **一鍵三方分類（在用戶工作區根目錄執行，把 `<NEW_SHELL>` 換成本資料夾名稱）**：
@@ -50,7 +57,7 @@
    python -c "import hashlib, json, pathlib; nd=pathlib.Path('<NEW_SHELL>'); v=json.loads((nd/'VERSION.json').read_text(encoding='utf-8')); new_s=v['sha256']; prev_s=v.get('prevSha256') or {}; buckets={'NEW':[],'SAFE_OVERWRITE':[],'CUSTOMIZED_MERGE':[],'ALREADY_LATEST':[],'UNCHANGED_SKIP':[]}; [buckets['ALREADY_LATEST' if cur==nh else ('NEW' if not cur else ('UNCHANGED_SKIP' if prev_s.get(r)==nh else ('SAFE_OVERWRITE' if cur==prev_s.get(r) else 'CUSTOMIZED_MERGE')))].append(r) for r,nh in new_s.items() for cur in [hashlib.sha256(pathlib.Path(r).read_bytes()).hexdigest() if pathlib.Path(r).is_file() else '']]; [print(f'[{k}] ({len(v)}):', ', '.join(v) if v else '-') for k,v in buckets.items()]"
    ```
 2. **依分類結果處置（最省時間、零誤蓋）**：
-   - 先將待更新的既有舊檔備份至 `agy_webui/_patch_backup_0.14.1/`（不需備份 `data/`）。
+   - 先將待更新的既有舊檔備份至 `agy_webui/_patch_backup_0.14.2/`（不需備份 `data/`）。
    - **`[UNCHANGED_SKIP]` 與 `[ALREADY_LATEST]`**：完全不用動！
    - **`[NEW]`**：用戶目錄尚無此檔 → 直接從 `<NEW_SHELL>/<file>` 複製過去。
    - **`[SAFE_OVERWRITE]`**：用戶沒有魔改過該檔（SHA256 與舊版原版完全一致）→ 直接從 `<NEW_SHELL>/<file>` 覆蓋，1 秒完成！
@@ -77,4 +84,4 @@
    確認 6/6 全數 `PASS` 後，請用戶手動重啟 `server.py` 並按 `Ctrl+F5` 即可！
 
 ## 3. 回滾方案
-若升級後出現任何異常，直接把備份資料夾（`agy_webui/_patch_backup_0.14.1/` 或 `_backup_<timestamp>/`）蓋回原位並重啟 `server.py` 即可 100% 還原。
+若升級後出現任何異常，直接把備份資料夾（`agy_webui/_patch_backup_0.14.2/` 或 `_backup_<timestamp>/`）蓋回原位並重啟 `server.py` 即可 100% 還原。

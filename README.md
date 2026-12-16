@@ -11,7 +11,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Zero_(stdlib)-2ea44f.svg)](#prerequisites)
-[![Release](https://img.shields.io/badge/Release-v0.14.1-purple.svg)](./CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.14.2-purple.svg)](./CHANGELOG.md)
 
 </div>
 
@@ -28,6 +28,8 @@
 </p>
 </details>
 
+> **Smart Diff Upgrade**: This release includes **3 updated core files** (all other core files are unchanged). See [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) for 3-way hash-verified upgrades.
+
 ---
 
 ## Why AGY WebUI?
@@ -36,14 +38,14 @@ AGY WebUI wraps the official **Antigravity CLI (`agy`)** into a fast, modular br
 
 > **Antigravity ToS & Open-Source Transparency**
 > - **Single-User Local Personal Use**: AGY WebUI only launches your locally installed official `agy` CLI (`agy acp`) on `127.0.0.1`. It **never** reads, extracts, proxies, or stores OAuth credentials, and is **not** designed for multi-user quota sharing or reselling.
-> - **First Public Clean Release**: This repository is the first public clean open-source release after local iteration through `v0.14.1`. All **30 Python modules** are zero-dependency plain-text source files ready for line-by-line inspection.
+> - **First Public Clean Release**: This repository is the first public clean open-source release after local iteration through `v0.14.2`. All **34 Python modules** (`30` in `agy_webui/` + `4` in `cdp_core/`) are zero-dependency plain-text source files ready for line-by-line inspection.
 
 ### Signature Highlights
 
 - **3-Engine Hybrid Routing (`acp_pool.py` × `gemini_api.py` × `openai_client.py`)**: Seamlessly route tasks across **Antigravity CLI (`agy acp`)**, **Google AI Studio (`Gemini REST API`)**, and **Local OpenAI-Compatible LLMs** (`llama.cpp`, `Ollama`, `LM Studio`) with zero cloud quota on local offload.
 - **3-Tier Starcloud Long-Term Memory + AutoDream (`memory_engine.py`)**: Combines a lightweight `MEMORY.md` index, an interactive 3D Starfield memory graph, and searchable topic notes with scheduled **AutoDream** consolidation.
 - **Zero-Tunnel Discord Remote Control (`discord_bridge.py`)**: Pure Python stdlib Discord Gateway v10 WebSocket + REST bridge (no public port exposure or ngrok needed), featuring hybrid ambient context listening, owner-only controls, and `AGY_DISCORD_BOT_TOKEN` env injection.
-- **Reddit / Multi-Source Radar + Silent Incognito CDP Page Reader (`reddit_radar.py`, `web_search_free.py`, `local_harness.py`)**: Keyless web search, anti-prompt-injection sanitizer, and fail-closed incognito Chrome CDP `BrowserContext` page reading (never touches your logged-in Chrome tabs).
+- **Reddit / Multi-Source Radar + Silent Incognito CDP Page Reader (`reddit_radar.py`, `web_search_free.py`, `local_harness.py`, `cdp_core/`)**: Keyless web search, anti-prompt-injection sanitizer, and bundled pure-stdlib Chrome CDP incognito `BrowserContext` page reading (never touches your logged-in Chrome tabs; note: Chrome 136+ requires a dedicated `--user-data-dir` when launching `--remote-debugging-port=9222`).
 - **Interactive Sandboxed Canvas Drawer & File Preview Studio (`local_canvas_drawer.js`, `file_preview_studio.js`)**: Render HTML/SVG/Markdown artifacts inside sandboxed iframes without same-origin blob escape, alongside quote annotations and pinned messages.
 - **Passive Prompt Cache TTL Estimator & Cold-Start Alerts (`cache_ttl.py`, `analytics_engine.py`)**: Zero probe tokens — passively tracks live cache hit rates, estimates model-family TTL windows, and warns on cache cold-starts or provider TTL drift.
 - **12 Modular Extensions** (toggleable in `⚙️ Settings`; starts in a clean neutral workspace by default):
@@ -130,7 +132,7 @@ cd agy-webui
 
 ### Option 2: Download Release Archive
 
-Download the latest `agy_webui_shell_v0.14.1_*.zip` from [GitHub Releases](https://github.com/saltfish-OuO/agy-webui/releases), extract it, and run `start_webui.bat` (Windows) or `./start_webui.sh` (Linux/macOS).
+Download the latest `agy_webui_shell_v0.14.2_*.zip` from [GitHub Releases](https://github.com/saltfish-OuO/agy-webui/releases), extract it, and run `start_webui.bat` (Windows) or `./start_webui.sh` (Linux/macOS).
 
 Then open **`http://127.0.0.1:8765/`** in your browser. Set `AGY_WEBUI_PORT` to customize the port, or `AGY_DATA_DIR` to customize the local data directory.
 
@@ -154,6 +156,6 @@ python agy_webui/smoke_test.py
 
 - **Agent-assisted customization**: Ask your coding agent to read [AGENT_HANDOFF.md](./AGENT_HANDOFF.md).
 - **Non-destructive upgrade** (preserves your `agy_webui/data/`): Follow [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) using the SHA-256 manifest in `VERSION.json`.
-- **Release notes**: See [CHANGELOG.md](./CHANGELOG.md) (`v0.14.1`, built `2026-12-16 11:56:54`).
+- **Release notes**: See [CHANGELOG.md](./CHANGELOG.md) (`v0.14.2`, built `2026-12-16 19:06:11`).
 
-> **Note for `<= v0.12.0` users**: Versions `v0.12.0` and earlier had known bugs (scheduler ignoring module toggles, Windows console flash on tool runs, and diary compact misfire). Upgrading to `v0.14.1` is strongly recommended.
+> **Note for `<= v0.12.0` users**: Versions `v0.12.0` and earlier had known bugs (scheduler ignoring module toggles, Windows console flash on tool runs, and diary compact misfire). Upgrading to `v0.14.2` is strongly recommended.

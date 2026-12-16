@@ -34,5 +34,10 @@ echo  URL     : http://127.0.0.1:%AGY_WEBUI_PORT%/
 echo  CWD     : %ROOT_DIR%
 echo  Stop    : Press Ctrl+C in this window
 echo ========================================================================
+if defined PYTHONPATH (
+    set "PYTHONPATH=%ROOT_DIR%;%PYTHONPATH%"
+) else (
+    set "PYTHONPATH=%ROOT_DIR%"
+)
 %PY_CMD% "%WEBUI_SCRIPT%" --cwd "%ROOT_DIR%" --port %AGY_WEBUI_PORT% %*
 pause

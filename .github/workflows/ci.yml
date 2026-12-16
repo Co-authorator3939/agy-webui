@@ -1,0 +1,47 @@
+name: Smoke Test (Py 3.10–3.12)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.10", "3.11", "3.12" ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run zero-dependency smoke test
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -B agy_webui/smoke_test.py
+
+      - name: Verify cdp_core isolated import & README images
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -B -c "
+          import pathlib, re
+          from cdp_core.browser import BrowserClient
+          from cdp_core.actions import ACTION_HANDLERS
+          assert len(ACTION_HANDLERS) >= 20
+          print(f'cdp_core OK: {len(ACTION_HANDLERS)} handlers')
+          root = pathlib.Path('.')
+          for md_name in ('README.md', 'README.zh-TW.md'):
+              txt = (root / md_name).read_text(encoding='utf-8')
+              for img in re.findall(r'src=\"(\./[^\"]+)\"', txt):
+                  p = (root / img).resolve()
+                  assert p.is_file(), f'Missing image referenced in {md_name}: {img}'
+          print('README screenshot links OK')
+          "
