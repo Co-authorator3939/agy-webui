@@ -2,7 +2,7 @@
   "name": "agy_webui_shell",
   "version": "0.14.1",
   "schemaVersion": 1,
-  "builtAt": "2026-12-16 05:22:21",
+  "builtAt": "2026-12-16 11:56:54",
   "minRecommendedVersion": "0.12.1",
   "knownBuggyVersions": "<=0.12.0",
   "knownBuggyNote": "v0.12.0 及以前版本存在後端排程模組門禁遺漏、Windows 閃窗與日記假壓縮 Bug，建議升級至 v0.12.1+",

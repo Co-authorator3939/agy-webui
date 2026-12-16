@@ -4,7 +4,7 @@
 
 **Zero-dependency, localhost-first WebUI workbench for Antigravity CLI (`agy`)**
 
-ACP multi-session chat · Free web search & CDP radar · Scheduled briefings · Local OpenAI-compatible LLMs · Zero-dependency Discord bridge
+3-Engine Hybrid Routing (`ACP` × `Gemini REST API` × `Local LLM`) · 3-Tier Starcloud Memory + AutoDream · Zero-Tunnel Discord Remote Control · Reddit / CDP Radar & Silent Page Reader · Sandboxed Canvas Drawer · Passive Cache TTL Alerts
 
 **English** · [繁體中文](./README.zh-TW.md)
 
@@ -15,31 +15,50 @@ ACP multi-session chat · Free web search & CDP radar · Scheduled briefings · 
 
 </div>
 
+<p align="center">
+  <img src="./docs/screenshots/workbench.png" alt="AGY WebUI Main Workbench" width="96%" />
+</p>
+
+<details>
+<summary><strong>More Screenshots: Modular Settings Center &amp; Quota Analytics Dashboard</strong></summary>
+<br/>
+<p align="center">
+  <img src="./docs/screenshots/settings.png" alt="AGY WebUI Modular Settings & External Dependency Probe" width="48%" />
+  <img src="./docs/screenshots/analytics.png" alt="AGY WebUI Quota & Usage Analytics Center" width="48%" />
+</p>
+</details>
+
 ---
 
 ## Why AGY WebUI?
 
-AGY WebUI wraps the **Antigravity CLI (`agy`)** into a fast, modular browser workbench without requiring `pip install`, Node.js, or any frontend build step. Everything runs on pure **Python 3.10+ stdlib** and vanilla HTML/CSS/JS, designed to stay fast, auditable, and strictly localhost-first.
+AGY WebUI wraps the official **Antigravity CLI (`agy`)** into a fast, modular browser workbench without requiring `pip install`, Node.js, or any frontend build step. Everything runs on pure **Python 3.10+ stdlib** and vanilla HTML/CSS/JS — fast, auditable, and strictly localhost-first.
 
-### Key Features
+> **Antigravity ToS & Open-Source Transparency**
+> - **Single-User Local Personal Use**: AGY WebUI only launches your locally installed official `agy` CLI (`agy acp`) on `127.0.0.1`. It **never** reads, extracts, proxies, or stores OAuth credentials, and is **not** designed for multi-user quota sharing or reselling.
+> - **First Public Clean Release**: This repository is the first public clean open-source release after local iteration through `v0.14.1`. All **30 Python modules** are zero-dependency plain-text source files ready for line-by-line inspection.
 
-- **Zero External Dependencies**: Runs out of the box on Python 3.10+ stdlib with zero npm/bundler overhead and zero external CDN calls.
-- **ACP Multi-Session Chat Workbench**: Parallel conversation sessions, streaming reasoning & tool-call cards, rich file preview studio, pinned messages, quote annotations, and slash commands (`/compact`, `/usage`, etc.).
+### Signature Highlights
+
+- **3-Engine Hybrid Routing (`acp_pool.py` × `gemini_api.py` × `openai_client.py`)**: Seamlessly route tasks across **Antigravity CLI (`agy acp`)**, **Google AI Studio (`Gemini REST API`)**, and **Local OpenAI-Compatible LLMs** (`llama.cpp`, `Ollama`, `LM Studio`) with zero cloud quota on local offload.
+- **3-Tier Starcloud Long-Term Memory + AutoDream (`memory_engine.py`)**: Combines a lightweight `MEMORY.md` index, an interactive 3D Starfield memory graph, and searchable topic notes with scheduled **AutoDream** consolidation.
+- **Zero-Tunnel Discord Remote Control (`discord_bridge.py`)**: Pure Python stdlib Discord Gateway v10 WebSocket + REST bridge (no public port exposure or ngrok needed), featuring hybrid ambient context listening, owner-only controls, and `AGY_DISCORD_BOT_TOKEN` env injection.
+- **Reddit / Multi-Source Radar + Silent Incognito CDP Page Reader (`reddit_radar.py`, `web_search_free.py`, `local_harness.py`)**: Keyless web search, anti-prompt-injection sanitizer, and fail-closed incognito Chrome CDP `BrowserContext` page reading (never touches your logged-in Chrome tabs).
+- **Interactive Sandboxed Canvas Drawer & File Preview Studio (`local_canvas_drawer.js`, `file_preview_studio.js`)**: Render HTML/SVG/Markdown artifacts inside sandboxed iframes without same-origin blob escape, alongside quote annotations and pinned messages.
+- **Passive Prompt Cache TTL Estimator & Cold-Start Alerts (`cache_ttl.py`, `analytics_engine.py`)**: Zero probe tokens — passively tracks live cache hit rates, estimates model-family TTL windows, and warns on cache cold-starts or provider TTL drift.
 - **12 Modular Extensions** (toggleable in `⚙️ Settings`; starts in a clean neutral workspace by default):
-  1. **Analytics & Quota** — token/quota usage charts, tool-call and subagent telemetry (with automatic secret redaction)
+  1. **Analytics & Quota** — multi-window token/quota ledgers, pure tok/s rankings, tool-call & subagent telemetry (with automatic `_redact_secrets()`)
   2. **Background Tasks & Process Monitor** — live ACP/local job tracker and scoped workspace process inspector
-  3. **Knowledge Memory** — local searchable memory store across sessions
+  3. **Knowledge Memory** — 3-tier Starcloud memory graph, topic notes, and AutoDream consolidation
   4. **Scheduler & Daily Briefings** — cron-like scheduled tasks, GitHub release/RSS watchers, and automated news digests
-  5. **System Overview** — health checks, storage diagnostics, and dependency probe
-  6. **Video Prep** — `ffmpeg` frame extraction + optional offline CPU speech-to-text (`sherpa-onnx`) & OCR (`rapidocr`)
-  7. **Handoff Queue** — structured cross-session task queue
+  5. **System Overview** — zero-token node health probe, 24h schedule timeline, and storage diagnostics
+  6. **Video Prep** — `ffmpeg` 4×3 overview sheets + optional offline CPU speech-to-text (`sherpa-onnx`) & OCR (`rapidocr`)
+  7. **Handoff Queue** — structured cross-session MCP task handoff board
   8. **Local OpenAI-Compatible LLM** — connect `llama.cpp`, `Ollama`, or `LM Studio` with workspace-jailed tools
-  9. **Free Web Search & CDP Radar** — keyless web search + headless/incognito Chrome CDP radar for community monitoring
-  10. **Persona Profiles** — customizable assistant profiles and workspace templates
-  11. **Multi-Agent Chatrooms** — collaborative multi-model rooms with media support
-  12. **Floating Chat Dock** — quick side-by-side chat overlay
-- **Zero-Dependency Discord Bridge**: Pure Python stdlib Discord Gateway v10 + REST bridge (disabled by default until configured; supports `AGY_DISCORD_BOT_TOKEN`).
-- **Defense-in-Depth Localhost Security**: `127.0.0.1`-only binding by default, `X-AGY-Token` CSRF + `Host`/`Origin` validation, per-hop `3xx` private-IP SSRF guard, 39-key child process env whitelist, `_redact_secrets()` output scrubbing, and workspace-jailed local LLM tools.
+  9. **Free Web Search & CDP Radar** — keyless search + fail-closed incognito CDP community monitoring
+  10. **Persona Profiles** — customizable assistant profiles, diaries, and workspace templates
+  11. **Multi-Agent Chatrooms** — collaborative multi-model rooms with image/video Range streaming
+  12. **Floating Chat Dock** — Messenger-style multi-window side-by-side chat overlay
 
 ---
 
@@ -47,12 +66,14 @@ AGY WebUI wraps the **Antigravity CLI (`agy`)** into a fast, modular browser wor
 
 ```mermaid
 flowchart LR
-    UI["Browser UI (Vanilla HTML/CSS/JS)"] <-->|"127.0.0.1:8765 + X-AGY-Token"| SRV["agy_webui/server.py (Python stdlib)"]
-    SRV <--> ACP["ACP Pool (agy CLI)"]
-    SRV <--> LOC["Local LLM Client (llama.cpp / Ollama / LM Studio)"]
-    SRV <--> WEB["Free Web Search & Incognito CDP Radar"]
+    UI["Browser UI (Vanilla HTML/CSS/JS + Sandboxed Canvas)"] <-->|"127.0.0.1:8765 + X-AGY-Token"| SRV["agy_webui/server.py (Python stdlib)"]
+    SRV <--> ACP["Engine 1: ACP Pool (agy CLI)"]
+    SRV <--> GEM["Engine 2: Gemini REST API (gemini_api.py)"]
+    SRV <--> LOC["Engine 3: Local LLM (llama.cpp / Ollama / LM Studio)"]
+    SRV <--> MEM["3-Tier Starcloud Memory + AutoDream + Cache TTL"]
+    SRV <--> WEB["Free Web Search & Fail-Closed Incognito CDP Radar"]
     SRV <--> SCH["Scheduler & Daily Briefings"]
-    SRV <--> DC["Discord Bridge (Gateway v10, optional)"]
+    SRV <--> DC["Zero-Tunnel Discord Bridge (Gateway v10, optional)"]
     SRV <--> DATA["agy_webui/data/ (Local State, Git-ignored)"]
 ```
 
@@ -70,8 +91,8 @@ flowchart LR
 
 ## Prerequisites
 
-1. **Antigravity CLI (`agy`)** installed and signed in (verify with `agy --version`).
-2. **Python 3.10+** (no `pip install` or Node.js required for core features).
+1. **Antigravity CLI (`agy`)** — install from [antigravity.google](https://antigravity.google/) and sign in (verify with `agy --version`).
+2. **Python 3.10+** — no `pip install` or Node.js required for core features.
 3. **Optional external tools** (not bundled; core chat works 100% without them):
    - **Video frame extraction (`videoPrep`)** — `ffmpeg`:
      - Windows: `winget install Gyan.FFmpeg`
@@ -124,7 +145,7 @@ python agy_webui/smoke_test.py
 ## Security & Privacy
 
 - Built as a **single-user localhost workbench** (`127.0.0.1`). For remote access, keep loopback binding and use **Tailscale**, **Cloudflare Tunnel + Access**, or **SSH port forwarding** rather than exposing ports directly.
-- Local LLM file tools default to workspace-only access and read-only whitelisted commands.
+- Defense-in-depth protections include `X-AGY-Token` CSRF + `Host`/`Origin` allowlists, per-hop `3xx` private-IP SSRF guards, 39-key child process env whitelist, `_redact_secrets()` telemetry scrubbing, fail-closed incognito CDP reading, and workspace-jailed local LLM tools.
 - See [SECURITY.md](./SECURITY.md) for the full security model and vulnerability reporting, and [LICENSE](./LICENSE) (**Apache-2.0**).
 
 ---
@@ -133,6 +154,6 @@ python agy_webui/smoke_test.py
 
 - **Agent-assisted customization**: Ask your coding agent to read [AGENT_HANDOFF.md](./AGENT_HANDOFF.md).
 - **Non-destructive upgrade** (preserves your `agy_webui/data/`): Follow [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) using the SHA-256 manifest in `VERSION.json`.
-- **Release notes**: See [CHANGELOG.md](./CHANGELOG.md) (`v0.14.1`, built `2026-12-16 05:22:21`).
+- **Release notes**: See [CHANGELOG.md](./CHANGELOG.md) (`v0.14.1`, built `2026-12-16 11:56:54`).
 
 > **Note for `<= v0.12.0` users**: Versions `v0.12.0` and earlier had known bugs (scheduler ignoring module toggles, Windows console flash on tool runs, and diary compact misfire). Upgrading to `v0.14.1` is strongly recommended.

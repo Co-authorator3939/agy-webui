@@ -2,10 +2,37 @@
 
 [English](./README.md) · **繁體中文**
 
-**零外部依賴、本機優先的 Antigravity CLI (`agy`) 瀏覽器工作台** — 整合 ACP 多會話對話、免費聯網查證與 CDP 雷達、排程早報、本地 OpenAI 相容模型、以及零依賴 Discord 橋接器。
+**零外部依賴、本機優先的 Antigravity CLI (`agy`) 瀏覽器工作台** — 支援 **三引擎混合路由（`ACP` × `Gemini REST API` × `本地 OpenAI 模型`）**、三層星雲記憶＋AutoDream、免隧道 Discord 遙控、Reddit／多源情報雷達與靜默無痕讀頁、互動沙盒 Canvas 抽屜，以及 0 探針快取命中／冷啟動告警。
 
-- **封裝時間**：`2026-12-16 05:22:21`
+<p align="center">
+  <img src="./docs/screenshots/workbench.png" alt="AGY WebUI 主工作台" width="96%" />
+</p>
+
+<details>
+<summary><strong>更多實機截圖：模組設定中心 ＆ 額度與用量分析面板</strong></summary>
+<br/>
+<p align="center">
+  <img src="./docs/screenshots/settings.png" alt="AGY WebUI 模組設定中心與外部依賴偵測" width="48%" />
+  <img src="./docs/screenshots/analytics.png" alt="AGY WebUI 額度與用量分析中心" width="48%" />
+</p>
+</details>
+
+- **封裝時間**：`2026-12-16 11:56:54`
 - **架構特性**：零外部依賴（純 Python 3.10+ 標準函式庫 + 原生 HTML/CSS/JS），已通過自動化隱私洩漏門禁與回歸快篩。
+
+> **Antigravity ToS 合規與開源透明聲明**
+> - **單人本機自用**：本工具僅於本機 `127.0.0.1` 呼叫你自行安裝登入的官方 `agy` CLI（`agy acp`），**絕不觸碰、擷取或代理任何 OAuth 憑證，也不提供共享或轉售額度用途**。
+> - **開源純淨版說明**：此為本機迭代至 `v0.14.1` 後的首次公開開源純淨版，全部 **30 個 Python 核心檔皆為零依賴純文字源碼**，歡迎直接逐檔檢視。
+
+## 核心亮點
+
+- **三引擎混合路由（`acp_pool.py` × `gemini_api.py` × `openai_client.py`）**：可同時整合 **Antigravity CLI (`agy acp`)**、**Google AI Studio (`Gemini REST API`)** 與 **本地 OpenAI 相容模型**（`llama.cpp` / `Ollama` / `LM Studio`），日常探勘與壓縮可分流本地 0 雲端額度。
+- **三層星雲記憶 ＋ AutoDream（`memory_engine.py`）**：結合輕量 `MEMORY.md` 索引、3D 記憶星海圖譜與主題筆記層，並支援排程自動整理記憶。
+- **免隧道 Discord 遙控（`discord_bridge.py`）**：純 Python stdlib 直連 Discord Gateway v10 與 REST API（免開公網埠、免 ngrok），支援混合語境旁聽、所有者控制台與 `AGY_DISCORD_BOT_TOKEN` 環境變數注入。
+- **Reddit／多源情報雷達 ＋ 靜默無痕 CDP 讀頁（`reddit_radar.py`、`web_search_free.py`、`local_harness.py`）**：免 API Key 聯網查證、內建反網頁提示詞注入隔離，並強制以無痕隔離 `BrowserContext` 讀頁（Fail-Closed，絕不共用已登入 Chrome 分頁）。
+- **互動沙盒 Canvas 抽屜 ＆ 檔案預覽室（`local_canvas_drawer.js`、`file_preview_studio.js`）**：於隔離沙盒 `iframe` 呈現 HTML／SVG／Markdown 產物（無同源 Blob 逃逸），搭配多引述批註與訊息釘選。
+- **被動式 Prompt Cache TTL 估測與冷啟動告警（`cache_ttl.py`、`analytics_engine.py`）**：0 額外探針 Token，即時追蹤快取命中率、估測模型家族 TTL 視窗並在冷啟動或快取漂移時提醒。
+
 ## 平台支援狀態
 
 | 作業系統 | 支援狀態 | 說明 |
@@ -15,7 +42,7 @@
 | **macOS** | ⚪ 尚未實測 | 理論上支援 Python 3.10+（`start_webui.sh`），尚未在實機驗證 |
 
 ## 前置需求（剛安裝 AGY CLI 的新朋友請看這裡）
-1. 已安裝並登入 **Antigravity CLI (`agy`)**（可先在終端機測試 `agy --version` 確認可執行）。
+1. 已安裝並登入 **Antigravity CLI (`agy`)**（可於 [antigravity.google](https://antigravity.google/) 安裝，並在終端機測試 `agy --version` 確認可執行）。
 2. 已安裝 **Python 3.10+**（核心功能**完全不需 `pip install`** 任何套件，也不需 Node.js）。
 3. **純選配外部依賴（非系統預附、本壓縮檔未內附；不裝也能 100% 正常使用核心對話）**：
    - **影片抽幀／內嵌字幕／轉檔（`videoPrep` 模組，分享版預設關閉）**：需另行安裝 `ffmpeg`：
