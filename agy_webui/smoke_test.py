@@ -278,6 +278,60 @@ def check_source_privacy() -> tuple[bool, str]:
     return True, f"Zero hardcoded username / LAN IP / email / secret across {len(candidates)} files"
 
 
+def check_allow_host_validation() -> tuple[bool, str]:
+    import server as srv
+
+    valid_cases = [
+        ("Example.COM", "example.com"),
+        ("https://App.Example.com:443", "app.example.com"),
+        ("http://app.example.com:80/", "app.example.com"),
+        ("https://app.example.com:8443", "app.example.com:8443"),
+        ("app.example.com:8443", "app.example.com:8443"),
+        ("::1", "[::1]"),
+        ("[::1]:8765", "[::1]:8765"),
+    ]
+    for raw, want in valid_cases:
+        got = srv._normalize_allowed_host(raw)
+        if got != want:
+            return False, f"valid case {raw!r}: got {got!r}, want {want!r}"
+
+    invalid_cases = [
+        "",
+        "*",
+        "*.example.com",
+        "user@example.com",
+        "https://user:pass@example.com",
+        "ftp://example.com",
+        "https://example.com/foo?x=1#bar",
+        "https://example.com/path",
+        "https://example.com?x=1",
+        "https://example.com#frag",
+        "https://example.com:",
+        "example.com:",
+        "https://example.com\x00",
+        "example.com\\evil",
+        "example.com:99999",
+    ]
+    for raw in invalid_cases:
+        got = srv._normalize_allowed_host(raw)
+        if got != "":
+            return False, f"invalid case {raw!r} should be rejected, got {got!r}"
+
+    base_hosts = srv._build_allowed_hosts("127.0.0.1", 8765)
+    if base_hosts != {"127.0.0.1:8765", "localhost:8765", "[::1]:8765"}:
+        return False, f"unexpected default loopback hosts: {base_hosts}"
+
+    merged = srv._build_allowed_hosts(
+        "127.0.0.1",
+        8765,
+        ["https://agy.example.com:443, https://bad.example.com/path, agy2.example.com:8443"],
+    )
+    if "agy.example.com" not in merged or "agy2.example.com:8443" not in merged or "bad.example.com" in merged:
+        return False, f"unexpected merged hosts: {merged}"
+
+    return True, f"Validated {len(valid_cases)} valid + {len(invalid_cases)} rejected host cases & loopback default"
+
+
 def main() -> int:
     checks = [
         ("1. py_compile", check_py_compile),
@@ -286,6 +340,7 @@ def main() -> int:
         ("4. profile_portability", check_profile_portability),
         ("5. win10_emojis", check_win10_emojis),
         ("6. source_privacy", check_source_privacy),
+        ("7. allow_host_check", check_allow_host_validation),
     ]
     t_all = time.perf_counter()
     failed = 0

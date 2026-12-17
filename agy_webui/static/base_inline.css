@@ -262,3 +262,10 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 160px;
 }
+/* Release paint containment on interaction so outside-box .msg.user hover bar & tooltips are never clipped */
+#chat .msg.msg-cv-auto:hover,
+#chat .msg.msg-cv-auto:focus-within,
+#chat .msg.msg-cv-auto.menu-open,
+#chat .msg.user.msg-cv-auto:not(:has(~ .msg.user)) {
+  content-visibility: visible;
+}

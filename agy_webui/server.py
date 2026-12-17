@@ -21,10 +21,11 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -553,7 +554,7 @@ class AcpBridge:
                             continue
                         role = str(o.get("role") or o.get("senderRole") or "").lower()
                         author = str(o.get("sender") or o.get("author") or "").lower()
-                        if role == "user" or author in ("master", "user", "使用者"):
+                        if role == "user" or author in ("master", "user", "主人"):
                             txt = self._clean_user_emoji_text(o.get("text") or o.get("content") or "")
                             if txt and len(txt) <= 600:
                                 for e in self._extract_clean_emojis(txt, win10_safe=True):
@@ -579,7 +580,7 @@ class AcpBridge:
                         cleaned = self._clean_user_emoji_text(o.get("content") or o.get("text") or "")
                         if not cleaned or len(cleaned) > 500:
                             continue
-                        if cleaned.startswith(("[系統", "你正在參加", "你是使用者的", "請幫使用者", "今天是")):
+                        if cleaned.startswith(("[系統", "你正在參加", "你是主人的", "請幫主人", "今天是")):
                             continue
                         for e in self._extract_clean_emojis(cleaned, win10_safe=True):
                             counts[e] += 1
@@ -1026,7 +1027,7 @@ class AcpBridge:
             local_runs.append({
                 "id": call.get("id", ""),
                 "kind": "bg",
-                "label": call.get("label", "🏠 本地模型 背景推論"),
+                "label": call.get("label", "🏠 本地 Strata 背景推論"),
                 "model": call.get("model", "Strata"),
                 "elapsedSec": int(call.get("elapsedSec") or 0),
             })
@@ -2758,7 +2759,13 @@ MAX_BODY_BYTES = 32 * 1024 * 1024
 
 def _normalize_allowed_host(raw: str) -> str:
     val = str(raw or "").strip().lower()
-    if not val or any(ch.isspace() for ch in val) or "*" in val or "@" in val or "\\" in val:
+    if (
+        not val
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in val)
+        or "*" in val
+        or "@" in val
+        or "\\" in val
+    ):
         return ""
     scheme = ""
     if "://" in val:
@@ -2767,7 +2774,14 @@ def _normalize_allowed_host(raw: str) -> str:
         except ValueError:
             return ""
         scheme = parsed.scheme.lower()
-        if scheme not in ("http", "https") or not parsed.netloc:
+        if (
+            scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.netloc.endswith(":")
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
             return ""
     else:
         val = val.rstrip("/")
@@ -4023,7 +4037,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                             {
                                 "ok": False,
                                 "offline": True,
-                                "error": "本地模型 未連線（0 額度保護：不自動轉扣雲端額度）",
+                                "error": "本地 Strata 未連線（0 額度保護：不自動轉扣雲端額度）",
                             }
                         )
                         return
@@ -4101,7 +4115,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                             }
                         )
                     except Exception as exc:
-                        self._send_json({"ok": False, "error": f"本地模型 回覆失敗：{exc}"})
+                        self._send_json({"ok": False, "error": f"本地 Strata 回覆失敗：{exc}"})
                     return
 
                 if parsed.path == "/api/local/explain/verify":
@@ -4129,7 +4143,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                             {
                                 "ok": False,
                                 "offline": True,
-                                "error": "本地模型 未連線（0 額度保護：不自動轉扣雲端額度）",
+                                "error": "本地 Strata 未連線（0 額度保護：不自動轉扣雲端額度）",
                             }
                         )
                         return
@@ -4203,7 +4217,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                         rounds = 1
 
                         verify_sys = (
-                            "你是嚴謹的繁體中文（台灣用語）事實查證與補充助手（本地模型，0 雲端額度）。\n"
+                            "你是嚴謹的繁體中文（台灣用語）事實查證與補充助手（本地 Strata，0 雲端額度）。\n"
                             "請嚴格根據提供的「真實網頁搜尋摘要」來核對「初步回答」中不確定、推測或缺乏出處的部分：\n"
                             "1. 只針對不確定／需查證／可補充出處的重點條列補正，每點簡明扼要並標明 [來源編號] 或對應名稱，不要把已經正確的內容整篇重寫。\n"
                             "2. 嚴格反幻覺：只引用搜尋摘要中明確出現的資訊；若搜尋結果沒有明確公開定義（例如可能是專案內部代號或全新名詞），請誠實寫明「公開網路查無明確定義」。\n"

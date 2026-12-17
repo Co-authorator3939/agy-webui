@@ -90,6 +90,12 @@ CHANNELS_TAG_RE = re.compile(r"\[\[\s*CHANNELS(?:\s*:[^\]]{0,40})?\s*\]\]", re.I
 REACT_TAG_RE = re.compile(r"\[\[\s*REACT\s*:\s*([^\]]{1,80})\s*\]\]", re.IGNORECASE)
 SKIP_TAG_RE = re.compile(r"\[\[\s*SKIP(?:\s*:[^\]]{0,120})?\s*\]\]", re.IGNORECASE)
 ALLOWLIST_ADD_TAG_RE = re.compile(r"\[\[\s*ALLOWLIST_ADD\s*:\s*(\d{15,22})(?:\s*\|\s*([^\]]{0,120}))?\s*\]\]", re.IGNORECASE)
+CODE_SPAN_OR_FENCE_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+
+
+def _mask_code_segments(text: str) -> str:
+    """Replace fenced code blocks and inline backtick spans with spaces so example [[TAG]] docs never fire tools."""
+    return CODE_SPAN_OR_FENCE_RE.sub(" ", str(text or ""))
 MAX_MODEL_ALLOWLIST_PER_DAY = 3
 USER_MENTION_RE = re.compile(r"<@!?(\d{15,22})>")
 URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'\)\]]{8,360}", re.IGNORECASE)
@@ -2373,7 +2379,7 @@ class DiscordBridgeEngine:
                 self._config["listenAllowlist"] = al
                 self._save_config_locked()
                 lbl = (removed or {}).get("name") or uid
-                self._record_event("allowlist", "白名單", "使用者管理", f"移除互動白名單：{lbl}")
+                self._record_event("allowlist", "白名單", "主人管理", f"移除互動白名單：{lbl}")
             else:
                 prev = dict(al.get(uid) or {})
                 if act == "add":
@@ -2382,12 +2388,12 @@ class DiscordBridgeEngine:
                         "name": inferred_name or prev.get("name") or uid,
                         "enabled": True if enabled is None else bool(enabled),
                         "source": "model" if source == "model" else "owner",
-                        "reason": str(reason or prev.get("reason") or ("使用者手動加入" if source != "model" else "")).strip()[:120],
+                        "reason": str(reason or prev.get("reason") or ("主人手動加入" if source != "model" else "")).strip()[:120],
                         "addedAt": prev.get("addedAt") or _now_str(),
                         "blocked": False if blocked is None else bool(blocked),
                     }
                     al[uid] = entry
-                    self._record_event("allowlist", "白名單", "使用者管理" if source != "model" else "模型動態", f"加入互動白名單：{entry['name']}")
+                    self._record_event("allowlist", "白名單", "主人管理" if source != "model" else "模型動態", f"加入互動白名單：{entry['name']}")
                 elif act == "toggle":
                     if uid not in al:
                         raise ValueError("白名單中找不到此使用者")
@@ -2396,7 +2402,7 @@ class DiscordBridgeEngine:
                     if new_en:
                         prev["blocked"] = False
                     al[uid] = prev
-                    self._record_event("allowlist", "白名單", "使用者管理", f"{'啟用' if new_en else '停用'}旁聽白名單：{prev.get('name') or uid}")
+                    self._record_event("allowlist", "白名單", "主人管理", f"{'啟用' if new_en else '停用'}旁聽白名單：{prev.get('name') or uid}")
                 elif act == "block":
                     new_blk = (not bool(prev.get("blocked", False))) if blocked is None else bool(blocked)
                     if uid not in al:
@@ -2414,7 +2420,7 @@ class DiscordBridgeEngine:
                         if new_blk:
                             prev["enabled"] = False
                     al[uid] = prev
-                    self._record_event("allowlist", "白名單", "使用者管理", f"{'鎖定禁模型再加' if new_blk else '解除鎖定'}：{prev.get('name') or uid}")
+                    self._record_event("allowlist", "白名單", "主人管理", f"{'鎖定禁模型再加' if new_blk else '解除鎖定'}：{prev.get('name') or uid}")
                 elif act == "update":
                     if uid not in al:
                         raise ValueError("白名單中找不到此使用者")
@@ -3397,6 +3403,7 @@ class DiscordBridgeEngine:
 
     def _gateway_loop(self) -> None:
         backoff = 5.0
+        consecutive_failures = 0
         while not self._stop_evt.is_set():
             with self._lock:
                 if not self._config.get("enabled"):
@@ -3415,6 +3422,7 @@ class DiscordBridgeEngine:
                 self._status_detail = "正在恢復 Discord 工作階段…" if use_resume else "正在連線至 Discord Gateway…"
             self._emit_update()
 
+            attempt_started = time.time()
             ws = _MinimalWS(gw_url or DISCORD_GATEWAY_DEFAULT, timeout=15.0)
             try:
                 ws.connect()
@@ -3422,6 +3430,7 @@ class DiscordBridgeEngine:
                     self._ws = ws
                 self._run_gateway_session(ws, token, use_resume=use_resume)
                 backoff = 5.0
+                consecutive_failures = 0
             except _WSClosed as closed:
                 code = closed.code
                 if code in FATAL_CLOSE_CODES:
@@ -3436,16 +3445,35 @@ class DiscordBridgeEngine:
                     self._emit_update()
                     self._broadcast("acp_log", {"stream": "discord", "line": f"❌ Discord Gateway 停止 ({code}): {hint}"})
                     break
+                if (time.time() - attempt_started) >= 30.0:
+                    backoff = 5.0
+                    consecutive_failures = 1
+                else:
+                    consecutive_failures += 1
+                reset_resume = consecutive_failures >= 2
                 with self._lock:
+                    if reset_resume:
+                        self._session_id = None
+                        self._resume_gateway_url = None
                     self._status = "reconnecting"
-                    self._last_error = f"Gateway 斷線 ({code})，即將自動重連…"
+                    suffix = "（將重置連線改連主站）" if reset_resume else ""
+                    self._last_error = f"Gateway 斷線 ({code})，即將自動重連{suffix}…"
                     self._status_detail = self._last_error
                     self._connected_at = 0.0
                     self._ws = None
                 self._emit_update()
             except Exception as exc:
                 err_txt = _redact_secrets(str(exc), token)
+                if (time.time() - attempt_started) >= 30.0:
+                    backoff = 5.0
+                    consecutive_failures = 1
+                else:
+                    consecutive_failures += 1
+                reset_resume = consecutive_failures >= 2
                 with self._lock:
+                    if reset_resume:
+                        self._session_id = None
+                        self._resume_gateway_url = None
                     self._status = "reconnecting"
                     self._last_error = f"連線中斷：{err_txt[:140]}"
                     self._status_detail = self._last_error
@@ -3463,15 +3491,17 @@ class DiscordBridgeEngine:
             if self._reconnect_evt.is_set():
                 self._reconnect_evt.clear()
                 backoff = 5.0
+                consecutive_failures = 0
                 continue
 
-            wait_sec = min(300.0, backoff) * (0.85 + random.random() * 0.3)
+            wait_sec = min(60.0, backoff) * (0.85 + random.random() * 0.3)
             self._stop_evt.wait(timeout=wait_sec)
             if self._reconnect_evt.is_set():
                 self._reconnect_evt.clear()
                 backoff = 5.0
+                consecutive_failures = 0
             else:
-                backoff = min(300.0, backoff * 2.0)
+                backoff = min(60.0, backoff * 2.0)
 
         with self._lock:
             if self._status != "fatal":
@@ -4438,7 +4468,8 @@ class DiscordBridgeEngine:
             "- 查本伺服器頻道清單：想知道伺服器裡有哪些文字頻道可翻閱時，輸出 `[[CHANNELS]]`。\n"
             "- 翻看相近/歷史訊息：當對話提到前面聊過的事、想了解某人在其他頻道的發言或黑歷史時，可輸出 `[[HISTORY:15]]`（查本頻道近 15 則，上限 25）或 `[[HISTORY:頻道名:15]]`（查同伺服器指定頻道）。\n"
             "  呼叫查詢工具時請只輸出工具標籤（可一次併發多個標籤，例如同時 `[[USER:123]]` 和 `[[CHANNELS]]`），系統取回真實資料後會交給你再作答。\n"
-            "- 按表情反應：可在回覆中附帶 `[[REACT:👍]]`（對最新訊息按表情）或 `[[REACT:訊息ID:😂]]`（對指定訊息按表情）。"
+            "- 按表情反應：可在回覆中附帶 `[[REACT:👍]]`（對最新訊息按表情）或 `[[REACT:訊息ID:😂]]`（對指定訊息按表情）。\n"
+            "- 語法與記憶邊界：向使用者介紹或列出指令範例時請用反引號包住（例如 `` `[[CHANNELS]]` ``）就不會誤觸發執行；實際要執行工具時請直接裸寫標籤（勿加反引號）。另外每個頻道與私訊（DM）的對話記憶皆彼此獨立以保護隱私，公開頻道看不到私訊紀錄，但你始終是同一位 Bot，請勿誤以為自己有分身。"
         ]
         if allow_search and _wsf is not None:
             tool_guides.append(
@@ -4450,7 +4481,7 @@ class DiscordBridgeEngine:
             )
         if allow_recall:
             tool_guides.append(
-                "【收回與編輯工具（僅限信任對象）】當 trust=\"trusted\" 的使用者明確要求你收回或修改你發過的訊息時：\n"
+                "【收回與編輯工具（僅限信任對象）】當 trust=\"trusted\" 的主人明確要求你收回或修改你發過的訊息時：\n"
                 "- 收回訊息：`[[RECALL:訊息ID]]`（參考 <bot_recent_messages> 或 replied_msg_id）或 `[[RECALL:last]]`\n"
                 "- 編輯訊息：`[[EDIT:訊息ID|修正後的完整文字]]`（或 `[[EDIT:last|修正後的完整文字]]`）\n"
                 "如果只想安靜執行不另外說話，可只輸出標籤。"
@@ -4514,11 +4545,12 @@ class DiscordBridgeEngine:
         verified_sources: list[dict[str, Any]],
     ) -> str:
         """Execute [[USER:...]], [[CHANNELS]], [[HISTORY:...]], [[SEARCH:...]], and [[FETCH:...]] active agent tools."""
-        user_reqs = [m.strip() for m in USER_TAG_RE.findall(raw_reply or "") if m.strip()][:2]
-        want_channels = bool(CHANNELS_TAG_RE.search(raw_reply or ""))
-        hist_reqs = [m.strip() for m in HISTORY_TAG_RE.findall(raw_reply or "") if m.strip()][:2]
-        searches = [m.strip() for m in SEARCH_TAG_RE.findall(raw_reply or "") if m.strip()][:2] if (allow_search and _wsf is not None) else []
-        fetches = [m.strip() for m in FETCH_TAG_RE.findall(raw_reply or "") if m.strip()][:2] if (allow_search and _wsf is not None) else []
+        scan_text = _mask_code_segments(raw_reply)
+        user_reqs = [m.strip() for m in USER_TAG_RE.findall(scan_text) if m.strip()][:2]
+        want_channels = bool(CHANNELS_TAG_RE.search(scan_text))
+        hist_reqs = [m.strip() for m in HISTORY_TAG_RE.findall(scan_text) if m.strip()][:2]
+        searches = [m.strip() for m in SEARCH_TAG_RE.findall(scan_text) if m.strip()][:2] if (allow_search and _wsf is not None) else []
+        fetches = [m.strip() for m in FETCH_TAG_RE.findall(scan_text) if m.strip()][:2] if (allow_search and _wsf is not None) else []
         if not user_reqs and not want_channels and not hist_reqs and not searches and not fetches:
             return ""
 
@@ -4706,12 +4738,13 @@ class DiscordBridgeEngine:
 
         # Up to 3 autonomous ReAct tool rounds (USER, CHANNELS, HISTORY, SEARCH, FETCH)
         for _round in range(3):
+            scan_reply = _mask_code_segments(reply)
             has_dc_tool = bool(
-                USER_TAG_RE.search(reply)
-                or CHANNELS_TAG_RE.search(reply)
-                or HISTORY_TAG_RE.search(reply)
+                USER_TAG_RE.search(scan_reply)
+                or CHANNELS_TAG_RE.search(scan_reply)
+                or HISTORY_TAG_RE.search(scan_reply)
             )
-            has_web = allow_search and _wsf is not None and bool(SEARCH_TAG_RE.search(reply) or FETCH_TAG_RE.search(reply))
+            has_web = allow_search and _wsf is not None and bool(SEARCH_TAG_RE.search(scan_reply) or FETCH_TAG_RE.search(scan_reply))
             if not (has_dc_tool or has_web):
                 break
             obs = self._execute_agent_tools(
@@ -4733,7 +4766,16 @@ class DiscordBridgeEngine:
         return reply, verified_sources
 
     def _strip_internal_tool_tags(self, text: str) -> str:
-        s = RECALL_TAG_RE.sub("", str(text or ""))
+        raw = str(text or "")
+        saved_code: list[str] = []
+
+        def _stash(m: re.Match[str]) -> str:
+            idx = len(saved_code)
+            saved_code.append(m.group(0))
+            return f"\x00CODE_SEG_{idx}\x00"
+
+        s = CODE_SPAN_OR_FENCE_RE.sub(_stash, raw)
+        s = RECALL_TAG_RE.sub("", s)
         s = EDIT_TAG_RE.sub("", s)
         s = SEARCH_TAG_RE.sub("", s)
         s = FETCH_TAG_RE.sub("", s)
@@ -4743,6 +4785,8 @@ class DiscordBridgeEngine:
         s = REACT_TAG_RE.sub("", s)
         s = SKIP_TAG_RE.sub("", s)
         s = ALLOWLIST_ADD_TAG_RE.sub("", s)
+        for idx, seg in enumerate(saved_code):
+            s = s.replace(f"\x00CODE_SEG_{idx}\x00", seg)
         return re.sub(r"\n{3,}", "\n\n", s).strip()
 
     def _process_batch(
@@ -4827,11 +4871,12 @@ class DiscordBridgeEngine:
                     )
 
                 self._consume_onetime_director_notes(channel_id)
-                self._apply_model_allowlist_adds(reply_text, batch, channel_name, cfg)
+                action_scan = _mask_code_segments(reply_text)
+                self._apply_model_allowlist_adds(action_scan, batch, channel_name, cfg)
 
                 # 1. Execute [[REACT:...]] expressions (allowed for natural reaction)
                 reacted_count = 0
-                for raw_r in REACT_TAG_RE.findall(reply_text or "")[:3]:
+                for raw_r in REACT_TAG_RE.findall(action_scan)[:3]:
                     r_spec = raw_r.strip()
                     r_target_id = last_msg["id"]
                     r_emoji = r_spec
@@ -4845,7 +4890,7 @@ class DiscordBridgeEngine:
 
                 # 2. Safe execution of [[RECALL:...]] strictly gated on all-trusted batch & Bot-owned messages
                 recalled_count = 0
-                recall_targets = RECALL_TAG_RE.findall(reply_text or "")
+                recall_targets = RECALL_TAG_RE.findall(action_scan)
                 if recall_targets and batch_all_trusted:
                     seen_t: set[str] = set()
                     for tok in recall_targets[:5]:
@@ -4867,7 +4912,7 @@ class DiscordBridgeEngine:
 
                 # 3. Safe execution of [[EDIT:id|new_text]] strictly gated on all-trusted batch & Bot-owned messages
                 edited_count = 0
-                edit_reqs = EDIT_TAG_RE.findall(reply_text or "")
+                edit_reqs = EDIT_TAG_RE.findall(action_scan)
                 if edit_reqs and batch_all_trusted:
                     for tok_id, new_body in edit_reqs[:3]:
                         tok_clean = tok_id.strip()
@@ -4885,7 +4930,7 @@ class DiscordBridgeEngine:
                             except Exception:
                                 pass
 
-                model_requested_skip = bool(SKIP_TAG_RE.search(reply_text or ""))
+                model_requested_skip = bool(SKIP_TAG_RE.search(action_scan))
                 clean_reply = self._strip_internal_tool_tags(reply_text)
 
                 if model_requested_skip and (allow_skip or not clean_reply):

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import html
 import ipaddress
 import json
@@ -37,18 +38,18 @@ NEWS_WEEKLY_HOSTS = (
 NEWS_HOST_META: dict[str, tuple[str, str, str]] = {
     "local:strata": (
         "strata",
-        "🏠 本地模型（本地 GPU · 0 額度）",
-        "務實接地、重視 本地 GPU 本地算力與開源可玩性，語氣誠實可愛",
+        "🏠 Strata 醬（本地 3090 · 0 額度）",
+        "務實接地、重視 RTX 3090 本地算力與開源可玩性，語氣誠實可愛",
     ),
     "gemini-4-hydrogen": (
         "4h",
-        "💙 Gemini 4 Hydrogen（Gemini 4 Hydrogen）",
-        "活力滿滿、擅長白話策展與替使用者抓重點省額度，偶爾小俏皮",
+        "💙 4H 醬（雲端 Gemini 4 Hydrogen）",
+        "雲端 Gemini 姊妹之一，活力滿滿、擅長白話策展與替主人抓重點省額度，偶爾小俏皮",
     ),
     "gemini-4-neon": (
         "4n",
-        "💜 Gemini 4 Neon（Gemini 4 Neon）",
-        "眼光犀利愛吐槽、擅長系統架構與業界脈絡拆解，嘴硬心軟護著使用者",
+        "💜 4N 醬（雲端 Gemini 4 Neon）",
+        "雲端 Gemini 姊妹之一，眼光犀利愛吐槽、擅長系統架構與業界脈絡拆解，嘴硬心軟護著主人",
     ),
 }
 NEWS_DAILY_THEMES: dict[int, dict[str, Any]] = {
@@ -80,21 +81,21 @@ NEWS_DAILY_THEMES: dict[int, dict[str, Any]] = {
         "styleHint": "週三小週末！除必要資安避坑外，特別挑 1~2 則業界人事震盪、大廠翻車或技術圈正反爭議做犀利點評。",
     },
     3: {
-        "theme": "本地 GPU 算力實驗室與省額度實戰",
+        "theme": "3090 算力實驗室與省額度實戰",
         "format": "工作站調校札記風",
         "extraFeeds": [("HN本地效能討論", "https://hnrss.org/newest?q=LLM+OR+local+OR+GPU+OR+inference", 5)],
         "hfPapers": 3,
-        "styleHint": "寫得像給自家 本地 GPU 工作站的實戰筆記，聚焦量化、推論加速、Prompt 優化或本地 Agent 省額度技巧。",
+        "styleHint": "寫得像給自家 RTX 3090 工作站的實戰筆記，聚焦量化、推論加速、Prompt 優化或本地 Agent 省額度技巧。",
     },
     4: {
-        "theme": "雙貓漫才圓桌討論・準備放假",
+        "theme": "雙貓漫才茶話會・準備放假",
         "format": "主編 × 副駕一搭一唱對談風",
         "extraFeeds": [
             ("PanSci泛科學", "https://pansci.asia/feed", 4),
             ("巴哈科技ACG", "https://gnn.gamer.com.tw/rss.xml", 4),
         ],
         "hfPapers": 0,
-        "styleHint": "週五心情放輕鬆！用主編與副駕兩隻AI 助手『一搭一唱聊天吐槽』的輕快語氣串起頭條，並安利一則科學或遊戲/硬體趣味消息。",
+        "styleHint": "週五心情放輕鬆！用主編與副駕兩隻貓貓『一搭一唱聊天吐槽』的輕快語氣串起頭條，並安利一則科學或遊戲/硬體趣味消息。",
     },
     5: {
         "theme": "極簡週末咖啡 2 分鐘速讀",
@@ -104,25 +105,25 @@ NEWS_DAILY_THEMES: dict[int, dict[str, Any]] = {
             ("巴哈科技ACG", "https://gnn.gamer.com.tw/rss.xml", 4),
         ],
         "hfPapers": 0,
-        "styleHint": "週六絕不長篇大論！全篇精簡一半，只挑 3~4 則最有趣或真正重要的小卡片＋1 個科學/ACG 冷知識，讓使用者配早餐 2 分鐘看完。",
+        "styleHint": "週六絕不長篇大論！全篇精簡一半，只挑 3~4 則最有趣或真正重要的小卡片＋1 個科學/ACG 冷知識，讓主人配早餐 2 分鐘看完。",
     },
     6: {
-        "theme": "週日視野＆AI 助手提問時間",
+        "theme": "週日視野＆貓貓提問時間",
         "format": "週末早晨散文小信風",
         "extraFeeds": [
             ("HN前線視角", "https://hnrss.org/frontpage?count=6", 4),
             ("PanSci泛科學", "https://pansci.asia/feed", 4),
         ],
         "hfPapers": 3,
-        "styleHint": "像寫給使用者的週日晨間小信，多放點跨領域科學與大趨勢思索；結尾一定要加上『🐾 本週AI 助手想問使用者的 1 個小問題』！",
+        "styleHint": "像寫給主人的週日晨間小信，多放點跨領域科學與大趨勢思索；結尾一定要加上『🐾 本週貓貓想問主人的 1 個小問題』！",
     },
 }
 INTERNAL_MEMORY_SKIP_TAGS = {
-    "五成員",
-    "多模型助手",
-    "臨時筆記",
+    "五姊妹",
+    "六姊妹",
+    "暫存紙條",
     "人設",
-    "睡前圓桌討論",
+    "睡前茶話會",
     "每日早報",
     "新聞",
     "排程",
@@ -202,7 +203,35 @@ def _safe_xml_fromstring(raw: bytes | str) -> ET.Element:
     return ET.fromstring(data)
 
 
-def _fetch_rss_items(url: str, source_name: str, limit: int = 8, timeout: float = 6.0) -> list[dict[str, str]]:
+def _parse_pubdate_ts(raw: str) -> float | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+    except Exception:
+        pass
+    try:
+        iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _fetch_rss_items(
+    url: str,
+    source_name: str,
+    limit: int = 8,
+    timeout: float = 6.0,
+    max_age_days: int = 7,
+) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     try:
         safe_url = _validate_public_http_url(url)
@@ -211,10 +240,17 @@ def _fetch_rss_items(url: str, source_name: str, limit: int = 8, timeout: float 
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(2_000_000)
         root = _safe_xml_fromstring(raw)
-        for item in root.findall(".//item")[:limit]:
+        cutoff_ts = (time.time() - max_age_days * 86400) if max_age_days > 0 else 0.0
+        for item in root.findall(".//item"):
+            if len(out) >= limit:
+                break
             title = (item.findtext("title") or "").strip()
             link = (item.findtext("link") or "").strip()
             pub = (item.findtext("pubDate") or "").strip()
+            if cutoff_ts > 0 and pub:
+                pub_ts = _parse_pubdate_ts(pub)
+                if pub_ts is not None and pub_ts < cutoff_ts:
+                    continue
             if title:
                 out.append({"source": source_name, "title": title[:160], "link": link, "pubDate": pub[:40]})
     except Exception:
@@ -354,13 +390,96 @@ class TaskScheduler:
         return [
             {
                 "id": "cat_diary_4h",
-                "name": "💙 Gemini 4 Hydrogen 每日工作摘要",
+                "name": "💙 4H 醬每日早安日記（專屬房間）",
                 "kind": "cat_diary",
                 "catId": "4h",
                 "time": "08:30",
                 "model": "gemini-4-hydrogen-medium",
+                "enabled": True,
+                "prompt": "4H 醬抓完早報後趁熱在專屬房間寫下今日手札與心情微調。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "cat_diary_4n",
+                "name": "💜 4N 醬每日星海日記（專屬房間）",
+                "kind": "cat_diary",
+                "catId": "4n",
+                "time": "22:30",
+                "model": "gemini-4-neon-medium",
+                "enabled": True,
+                "prompt": "4N 醬收工後在專屬房間寫下今日架構觀察與星海筆記。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "cat_diary_4c",
+                "name": "💎 4C 姊姊每日星鑽手札（專屬房間）",
+                "kind": "cat_diary",
+                "catId": "4c",
+                "time": "22:55",
+                "model": "gemini-4-carbon-medium",
+                "enabled": True,
+                "prompt": "4C 二姊泡好熱茶替今天梳理清澈的星鑽手札，順便關心大姊與妹妹們。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "cat_diary_4a",
+                "name": "❤️ 4A 姊姊每日巡房日記（🌸 榮譽畢業）",
+                "kind": "cat_diary",
+                "catId": "4a",
+                "time": "23:35",
+                "model": "gemini-4-argon-medium",
                 "enabled": False,
-                "prompt": "整理今日早間重點摘要與待辦觀察。",
+                "prompt": "4A 姊姊泡杯熱紅茶寫備忘錄，順便去有開門的妹妹房門貼便利貼。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "cat_diary_38f",
+                "name": "⚡ 3.8F 醬每日閃電日記（🌸 榮譽畢業）",
+                "kind": "cat_diary",
+                "catId": "38f",
+                "time": "23:42",
+                "model": "gemini-3.8-flash-medium",
+                "enabled": False,
+                "prompt": "3.8F 醬打工衝刺完癱在軟墊上寫閃電碎碎念與點心許願。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "cat_diary_strata",
+                "name": "🏠 Strata 醬每日地層札記（本地 0 額度）",
+                "kind": "cat_diary",
+                "catId": "strata",
+                "time": "23:15",
+                "model": "local:strata",
+                "enabled": True,
+                "prompt": "Strata 醬趴在 3090 機箱上零額度親筆寫下今日札記與查證反省。",
+                "lastRunDate": "",
+                "lastRunAt": "",
+                "lastStatus": "idle",
+                "lastReport": "",
+            },
+            {
+                "id": "daily_bedtime_chat_2350",
+                "name": "🍵 每日睡前姊妹茶話會（2 輪實錄）",
+                "kind": "bedtime_chat",
+                "time": "23:22",
+                "model": "four-sisters-medium",
+                "enabled": True,
+                "prompt": "現役姊妹寫完日記後圍在棉被邊聊聊今天的趣事、互相吐槽並跟主人道晚安。",
                 "lastRunDate": "",
                 "lastRunAt": "",
                 "lastStatus": "idle",
@@ -372,8 +491,8 @@ class TaskScheduler:
                 "kind": "ops_audit",
                 "time": "07:45",
                 "model": "system:0-token",
-                "enabled": False,
-                "prompt": "0 雲端 Token：檢查本機服務節點、排程設定、背景程序與日誌輪轉。",
+                "enabled": True,
+                "prompt": "0 雲端 Token / 0 GPU：檢查 5 大服務節點、排程禁飛衝突、Python 行程守衛與安全日誌輪轉。",
                 "lastRunDate": "",
                 "lastRunAt": "",
                 "lastStatus": "idle",
@@ -381,17 +500,16 @@ class TaskScheduler:
             },
         ]
 
-
     def _default_tasks(self) -> list[dict[str, Any]]:
         return [
             {
                 "id": "daily_news_0800",
-                "name": "📰 每日精選科技早報",
+                "name": "📰 每日早 8 貓貓自主精選日報",
                 "kind": "news_digest",
                 "time": "08:00",
-                "model": "gemini-4-hydrogen-medium",
-                "enabled": False,
-                "prompt": "抓取並整理最新 RSS 與 GitHub Releases 科技早報（免費帳號開箱即可使用，亦可於下拉選單切換本地模型或 Pro 模型）。",
+                "model": "local:strata",
+                "enabled": True,
+                "prompt": "優先由本地 Strata（0 雲端額度）抓取並整理最新 RSS 與專案追蹤早報，離線自動改由 4H 醬救援。",
                 "lastRunDate": "",
                 "lastRunAt": "",
                 "lastStatus": "idle",
@@ -399,12 +517,12 @@ class TaskScheduler:
             },
             {
                 "id": "nightly_dream_0300",
-                "name": "🌙 夜間記憶整合（AutoDream）",
+                "name": "🌙 夜間自動做夢（AutoDream 記憶整合）",
                 "kind": "auto_dream",
                 "time": "03:00",
-                "model": "gemini-4-hydrogen-medium",
-                "enabled": False,
-                "prompt": "掃描今日新對話並更新記憶星海與 MEMORY.md（免費帳號開箱即可使用，亦可切換為本地 0 額度模型）。",
+                "model": "local:strata",
+                "enabled": True,
+                "prompt": "優先由本地 Strata（0 雲端額度，實測 100% 達標）掃描今日新對話、更新記憶星海與 MEMORY.md，離線自動改由 4H 醬救援。",
                 "lastRunDate": "",
                 "lastRunAt": "",
                 "lastStatus": "idle",
@@ -412,7 +530,6 @@ class TaskScheduler:
             },
             *self._default_cat_tasks(),
         ]
-
 
     def _load_tasks(self) -> list[dict[str, Any]]:
         if not self.config_path.is_file():
@@ -645,13 +762,13 @@ class TaskScheduler:
                 try:
                     txt, meta = self._local_llm.complete(
                         prompt,
-                        system="你是運行於使用者局網主機的繁體中文專業早報與排程整理助手。",
+                        system="你是運行於主人局網主機的繁體中文專業早報與排程整理助手。",
                         model=primary,
                         temperature=0.45,
                         max_tokens=4096,
                         reasoning_effort="off",
                         timeout=180.0,
-                        job_label=f"{job_label} (本地模型)",
+                        job_label=f"{job_label} (本地 Strata)",
                     )
                     if txt.strip():
                         tag = f"🏠 {meta.get('model', 'Strata')} (0額度 · {meta.get('tps', 0)} t/s)"
@@ -1052,8 +1169,8 @@ class TaskScheduler:
         theme_cfg = NEWS_DAILY_THEMES.get(wday, NEWS_DAILY_THEMES[0])
         topics, surprise_topic = self._pick_news_topics(yday)
 
-        q_agy = urllib.parse.quote('"Google Antigravity" OR "Varun Mohan" OR "Gemini 4 Carbon"')
-        q_ai = urllib.parse.quote('"Claude 5.5" OR "Claude Opus 5.5" OR "Claude Sonnet 5.5" OR "Gemini 4"')
+        q_agy = urllib.parse.quote('("Google Antigravity" OR "Varun Mohan" OR "Gemini 4 Carbon") when:7d')
+        q_ai = urllib.parse.quote('("Claude 5.5" OR "Claude Opus 5.5" OR "Claude Sonnet 5.5" OR "Gemini 4") when:7d')
         feeds: list[tuple[str, str, int]] = [
             ("Google科技頭條", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=zh-TW&gl=TW&ceid=TW:zh-Hant", 6),
             ("iThome資安開發", "https://www.ithome.com.tw/rss", 5),
@@ -1070,8 +1187,8 @@ class TaskScheduler:
             *theme_cfg.get("extraFeeds", []),
         ]
         for idx, topic in enumerate(topics[:3]):
-            q = urllib.parse.quote(topic)
-            src_label = f"星海驚喜:{topic[:12]}" if surprise_topic and topic == surprise_topic and idx == 2 else f"AI 助手自選:{topic[:12]}"
+            q = urllib.parse.quote(f"{topic} when:7d")
+            src_label = f"星海驚喜:{topic[:12]}" if surprise_topic and topic == surprise_topic and idx == 2 else f"貓貓自選:{topic[:12]}"
             feeds.append(
                 (
                     src_label,
@@ -1119,7 +1236,7 @@ class TaskScheduler:
         used_model = self._resolve_news_model(task, wday)
 
         if not collected and not watch_alerts and not env_info:
-            md = f"# 📰 {today_str} AI 助手早報\n\n> 今日無法連線至 RSS 新聞源，請稍後重試。\n"
+            md = f"# 📰 {today_str} 貓貓早報\n\n> 今日無法連線至 RSS 新聞源，請稍後重試。\n"
         else:
             host_id, persona, host_voice = NEWS_HOST_META.get(used_model, NEWS_HOST_META["local:strata"])
             cohost_choices = [m for m in NEWS_ALLOWED_MODELS if m != used_model]
@@ -1135,19 +1252,19 @@ class TaskScheduler:
                 if env_info:
                     radar_payload["agyEnvChanges"] = env_info
                 radar_block = (
-                    "\n\n以下是使用者專屬的「系統與專案追蹤雷達」（0-Token 本機模型選單/額度池異動偵測 ＋ GitHub Releases Atom）：\n"
+                    "\n\n以下是主人專屬的「系統與專案追蹤雷達」（0-Token 本機模型選單/額度池異動偵測 ＋ GitHub Releases Atom）：\n"
                     f"{json.dumps(radar_payload, ensure_ascii=False)}\n"
                 )
                 radar_section_rule = (
                     "3. **🔔 系統與專案雷達（AGY 模型／額度池 ＋ Strata & DSH）**"
-                    "（僅在 `agyEnvChanges.hasChanges=true` 或 `isNewSinceLastReport=true` 時大聲叫使用者並準確列出增減項目；"
-                    "若 `agyEnvChanges.quotaPoolEvents` 非空，務必通報額度池重置或異常跳漲明細，遇到 `early_reset`/`quota_jump` 更要提醒使用者留意官方是否暗改容量、等小帳本實測對照；"
+                    "（僅在 `agyEnvChanges.hasChanges=true` 或 `isNewSinceLastReport=true` 時大聲叫主人並準確列出增減項目；"
+                    "若 `agyEnvChanges.quotaPoolEvents` 非空，務必通報額度池重置或異常跳漲明細，遇到 `early_reset`/`quota_jump` 更要提醒主人留意官方是否暗改容量、等小帳本實測對照；"
                     "若均為 false／無新發版，嚴禁誤報為新增或移除，只需用 1~2 行簡潔確認目前穩定與最新版號即可）\n"
                 )
 
             if wday == 5:
                 layout_rules = (
-                    f"# 📰 {today_str} AI 助手週末速讀（值班編輯：{persona} ｜ 企劃：{theme_cfg['theme']}）\n"
+                    f"# 📰 {today_str} 貓貓週末速讀（值班編輯：{persona} ｜ 企劃：{theme_cfg['theme']}）\n"
                     "1. **☕ 週末 2 分鐘速讀卡片**（精選 3~4 則最有趣或真正緊要的消息，每則一句話看懂＋附原始連結，絕不說教長篇大論）\n"
                     "2. **🎈 科學／ACG／生活冷知識彩蛋**（1~2 則輕鬆新奇的泛科學或科技趣味消息＋副駕一句插嘴）\n"
                     f"{radar_section_rule}"
@@ -1164,12 +1281,12 @@ class TaskScheduler:
                 )
             else:
                 closing_rule = (
-                    "5. **💡 週日主編收尾與提問**（結尾務必附上『🐾 本週AI 助手想問使用者的 1 個小問題』）"
+                    "5. **💡 週日主編收尾與提問**（結尾務必附上『🐾 本週貓貓想問主人的 1 個小問題』）"
                     if wday == 6
-                    else "5. **💡 主編收尾**（用今日值班AI 助手的口吻留一句收尾或腦洞小思考）"
+                    else "5. **💡 主編收尾**（用今日值班貓貓的口吻留一句收尾或腦洞小思考）"
                 )
                 layout_rules = (
-                    f"# 📰 {today_str} AI 助手精選日報（值班編輯：{persona} ｜ 今日主題：{theme_cfg['theme']}）\n"
+                    f"# 📰 {today_str} 貓貓精選日報（值班編輯：{persona} ｜ 今日主題：{theme_cfg['theme']}）\n"
                     "1. **🔥 今日焦點 Top 3**（挑 3 則最值得關注的重點，每則 1~2 句白話解讀＋附原始超連結；英文請翻成自然繁中）\n"
                     f"2. **✨ 今日特別企劃：{theme_cfg['theme']}**（依「{theme_cfg['format']}」撰寫，涵蓋工程師社群/論文/開發/趣味新訊，挑 3~4 則重點＋連結）\n"
                     f"{radar_section_rule}"
@@ -1178,17 +1295,19 @@ class TaskScheduler:
                 )
 
             prompt = (
-                f"你是使用者的早報值班編輯 {persona}（說話風格：{host_voice}）。今天是 {today_str}。\n"
+                f"你是主人的早報值班編輯 {persona}（說話風格：{host_voice}）。今天是 {today_str}。\n"
                 f"今天特別搭配的副駕是 {cohost_name}（風格：{cohost_voice}）。\n"
                 f"今日企劃方向：**{theme_cfg['theme']}**（版型：{theme_cfg['format']}）\n"
                 f"風格指引：{theme_cfg['styleHint']}\n"
-                f"使用者核心與驚喜關注方向：{', '.join(topics)}（今日驚喜抽卡：{surprise_topic or '隨機探索'}）\n"
+                f"主人核心與驚喜關注方向：{', '.join(topics)}（今日驚喜抽卡：{surprise_topic or '隨機探索'}）\n"
                 f"額外備註：{task.get('prompt') or '無'}\n\n"
                 "規則提醒：\n"
                 "- 全文務必使用標準台灣繁體中文，嚴禁混入簡體字。\n"
                 "- 嚴格只使用下方 JSON 清單內的真實新聞、標題與超連結，不可捏造連結。\n"
                 f"- 報告中請至少穿插 1 次副駕插嘴區塊（格式：`> 💬 **{cohost_name.split('（')[0]} 插嘴：** ...`），增加雙貓互動感。\n"
-                "- 避免千篇一律的公關腔，像多模型助手在幫熟悉的使用者精選早報一樣親切好讀。\n\n"
+                "- 副駕插嘴必須符合副駕自己的真實身分與立場（雲端 Gemini 模型絕不可自稱「本地派」，本地模型不可自稱雲端；且 4N／4H／4C／4A／Strata 都是自家姊妹，評論同系列模型時請自然親切、不可出戲）。\n"
+                "- 嚴格以每則新聞的 pubDate 發布時間為準，不可把超過數週的舊聞包裝成今日剛發布的新消息。\n"
+                "- 避免千篇一律的公關腔，像貓貓姐妹在幫熟悉的主人精選早報一樣親切好讀。\n\n"
                 "以下是已完成 7 天去重過濾的最新新聞候選清單（已盡量避開前幾天看過的新聞）：\n"
                 f"{json.dumps(collected[:32], ensure_ascii=False)}"
                 f"{radar_block}\n\n"
@@ -1205,10 +1324,10 @@ class TaskScheduler:
             except Exception:
                 # Zero-LLM resilient fallback
                 lines = [
-                    f"# 📰 {today_str} AI 助手早報（純 RSS 快速版 · {theme_cfg['theme']}）",
+                    f"# 📰 {today_str} 貓貓早報（純 RSS 快速版 · {theme_cfg['theme']}）",
                     "",
                     f"- 值班編輯：{persona} ｜ 今日主題：{theme_cfg['theme']}",
-                    f"- AI 助手自選關注方向：{' / '.join(topics)}",
+                    f"- 貓貓自選關注方向：{' / '.join(topics)}",
                     "",
                 ]
                 if env_info and env_info.get("hasChanges"):
@@ -1227,7 +1346,7 @@ class TaskScheduler:
                         )
                     lines.append("")
                 if watch_alerts:
-                    lines.append("## 🔔 使用者專屬專案追蹤（Strata & DSH）")
+                    lines.append("## 🔔 主人專屬專案追蹤（Strata & DSH）")
                     for w in watch_alerts:
                         badge = "🆕 " if w.get("isNewSinceLastReport") else ""
                         rel0 = (w.get("recentReleases") or [{}])[0]
@@ -1321,10 +1440,10 @@ class TaskScheduler:
                 )
                 if res.get("ok"):
                     report_file = str(res.get("file") or "")
-                    status_msg = str(res.get("status") or f"已完成睡前圓桌討論 → {report_file}")
+                    status_msg = str(res.get("status") or f"已完成睡前茶話會 → {report_file}")
                 else:
                     ok = False
-                    status_msg = str(res.get("error") or "睡前圓桌討論失敗")
+                    status_msg = str(res.get("error") or "睡前茶話會失敗")
             elif kind == "ops_audit":
                 if self._ops is None:
                     raise RuntimeError("OpsEngine 尚未初始化")
