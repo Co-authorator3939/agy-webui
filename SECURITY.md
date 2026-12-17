@@ -5,12 +5,12 @@
 AGY WebUI is designed as a **single-user, localhost-first (`127.0.0.1`) developer workbench** with defense-in-depth protections built in:
 
 - **Loopback-Only by Default**: Non-loopback binding (`--host 0.0.0.0`) is refused at startup unless `AGY_ALLOW_REMOTE=1` is explicitly set. There is no built-in multi-user login screen.
-- **Recommended Remote Access**: If you need to access AGY WebUI from another device (e.g., phone or laptop), keep `--host 127.0.0.1` and place it behind an authenticated private tunnel rather than exposing ports directly:
+- **Recommended Remote Access**: If you need to access AGY WebUI from another device (e.g., phone or laptop), keep `--host 127.0.0.1` and place it behind an authenticated private tunnel rather than exposing ports directly (when fronting with a reverse-proxy/tunnel domain, pass `--allow-host <domain>` or set `AGY_ALLOW_HOSTS=<domain>` so `Host`/`Origin` validation accepts that hostname):
   - **Tailscale** (`tailscale serve` / Tailnet-only access)
   - **Cloudflare Tunnel + Cloudflare Access** (Zero Trust email/OTP policy)
   - **SSH local port forwarding** (`ssh -L 8765:127.0.0.1:8765 <host>`)
 - **CSRF, Origin & Browser Isolation**:
-  - All state-changing `POST` endpoints require a per-session `X-AGY-Token` header and validate `Host` / `Origin` against localhost.
+  - All state-changing `POST` endpoints require a per-session `X-AGY-Token` header and validate `Host` / `Origin` against localhost (plus any hostnames explicitly allowlisted via `--allow-host` or `AGY_ALLOW_HOSTS`).
   - Global responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
   - Uploaded/previewed `.svg`, `.html`, `.xml`, and `.mhtml` files are forced to `Content-Disposition: attachment` + `Content-Security-Policy: sandbox` on raw media endpoints, and rendered inside sandboxed iframes without same-origin blob escape.
 - **SSRF & Network Guards**:

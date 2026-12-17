@@ -7,6 +7,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import ipaddress
 import itertools
 import json
 import os
@@ -23,8 +24,8 @@ import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Iterable
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CWD = str(HERE.parent)
@@ -2755,12 +2756,66 @@ class AcpBridge:
 MAX_BODY_BYTES = 32 * 1024 * 1024
 
 
-def _build_allowed_hosts(host: str, port: int) -> set[str]:
+def _normalize_allowed_host(raw: str) -> str:
+    val = str(raw or "").strip().lower()
+    if not val or any(ch.isspace() for ch in val) or "*" in val or "@" in val or "\\" in val:
+        return ""
+    scheme = ""
+    if "://" in val:
+        try:
+            parsed = urlsplit(val)
+        except ValueError:
+            return ""
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.netloc:
+            return ""
+    else:
+        val = val.rstrip("/")
+        if not val or any(ch in val for ch in ("/", "?", "#")):
+            return ""
+        if "[" not in val and val.count(":") >= 2:
+            try:
+                ipaddress.ip_address(val)
+                val = f"[{val}]"
+            except ValueError:
+                return ""
+        elif val.endswith(":"):
+            return ""
+        try:
+            parsed = urlsplit(f"//{val}")
+        except ValueError:
+            return ""
+
+    if parsed.username is not None or parsed.password is not None:
+        return ""
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname or any(ch in hostname for ch in ("/", "?", "#", "@", "*", "\\")):
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if port is not None and not (1 <= port <= 65535):
+        return ""
+
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+
+    host_part = f"[{hostname}]" if ":" in hostname else hostname
+    return f"{host_part}:{port}" if port is not None else host_part
+
+
+def _build_allowed_hosts(host: str, port: int, extra_hosts: Iterable[str] | None = None) -> set[str]:
     hosts = {f"{host.lower()}:{port}"}
     if host in ("127.0.0.1", "localhost", "::1"):
         hosts.update({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
     if port == 80:
         hosts.update({h.rsplit(":", 1)[0] for h in list(hosts)})
+    for raw in extra_hosts or ():
+        for part in str(raw or "").split(","):
+            norm = _normalize_allowed_host(part)
+            if norm:
+                hosts.add(norm)
     return hosts
 
 
@@ -4367,6 +4422,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=DEFAULT_WEBUI_PORT)
     parser.add_argument("--cwd", default=DEFAULT_CWD)
     parser.add_argument("--skip-permissions", action="store_true")
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        help="Extra Host/Origin to accept (e.g. a Cloudflare Tunnel or Tailscale domain); repeatable",
+    )
     args = parser.parse_args()
 
     bind_host = str(args.host or "").strip().lower()
@@ -4381,6 +4442,21 @@ def main() -> None:
         )
         sys.exit(2)
 
+    raw_extra_hosts = [
+        part.strip()
+        for raw in [os.environ.get("AGY_ALLOW_HOSTS", ""), *args.allow_host]
+        for part in str(raw or "").split(",")
+        if part.strip()
+    ]
+    valid_extra_hosts: list[str] = []
+    for raw_host in raw_extra_hosts:
+        norm = _normalize_allowed_host(raw_host)
+        if norm:
+            valid_extra_hosts.append(norm)
+        else:
+            print(f"[agy-webui] WARNING: Ignoring invalid --allow-host / AGY_ALLOW_HOSTS entry: {raw_host!r}", file=sys.stderr)
+    allowed_hosts = _build_allowed_hosts(args.host, args.port, valid_extra_hosts)
+
     bridge = AcpBridge(default_cwd=args.cwd, skip_permissions=args.skip_permissions)
     print(f"[agy-webui] Starting agy acp (cwd={args.cwd})...")
     info = bridge.start()
@@ -4388,11 +4464,12 @@ def main() -> None:
     print(f"[agy-webui] Connected to {agent.get('name', 'ACP')} v{agent.get('version', '?')}")
     url = f"http://{args.host}:{args.port}/"
     print(f"[agy-webui] Open in Chrome: {url}")
+    if valid_extra_hosts:
+        print(f"[agy-webui] Allowed extra hosts: {', '.join(sorted(set(valid_extra_hosts)))}")
 
     bridge.scheduler.start()
     bridge.reddit_radar.start()
     bridge.discord.start()
-    allowed_hosts = _build_allowed_hosts(args.host, args.port)
     csrf_token = secrets.token_urlsafe(24)
     server = QuietThreadingHTTPServer((args.host, args.port), make_handler(bridge, allowed_hosts, csrf_token))
     try:
