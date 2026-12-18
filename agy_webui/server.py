@@ -40,6 +40,7 @@ from scheduler import TaskScheduler  # noqa: E402
 from analytics_engine import AnalyticsEngine, is_200k_model, normalize_acp_model_id  # noqa: E402
 from acp_pool import AcpWorker  # noqa: E402
 from openai_client import LocalOpenAIEngine, is_local_session_id  # noqa: E402
+from claude_code_engine import ClaudeCodeEngine, is_claude_session_id  # noqa: E402
 from gemini_api import GeminiApiEngine  # noqa: E402
 from ops_engine import OpsEngine  # noqa: E402
 from chatrooms_engine import ChatroomsEngine  # noqa: E402
@@ -158,6 +159,12 @@ class AcpBridge:
             default_cwd=self.default_cwd,
         )
         self.gemini_api = GeminiApiEngine(self.data_dir, broadcast_fn=self._broadcast)
+        self.claude_code = ClaudeCodeEngine(
+            self.data_dir,
+            default_cwd=self.default_cwd,
+            broadcast_fn=self._broadcast,
+            pool_changed_fn=self.broadcast_pool_status,
+        )
         self.memory.set_local_llm(self.local_llm)
         self.personas.set_local_llm(self.local_llm)
         self.personas.set_gemini_api(self.gemini_api)
@@ -821,6 +828,10 @@ class AcpBridge:
                 s = self.local_llm.get_session(sid)
                 if isinstance(s, dict) and s.get("title"):
                     return str(s["title"])[:40]
+            if is_claude_session_id(sid) and hasattr(self, "claude_code"):
+                s = self.claude_code.get_session(sid)
+                if isinstance(s, dict) and s.get("title"):
+                    return str(s["title"])[:40]
             if hasattr(self, "sessions_store"):
                 meta = self.sessions_store.get_meta(sid) if hasattr(self.sessions_store, "get_meta") else None
                 if isinstance(meta, dict) and (meta.get("customTitle") or meta.get("title")):
@@ -1013,6 +1024,7 @@ class AcpBridge:
                 queued_counts[qsid] = queued_counts.get(qsid, 0) + 1
 
         local_busy = self.local_llm.get_busy_sessions() if hasattr(self, "local_llm") else []
+        claude_busy = self.claude_code.get_busy_sessions() if hasattr(self, "claude_code") else []
         local_bg_calls = self.local_llm.get_active_bg_calls() if hasattr(self, "local_llm") else []
         local_runs: list[dict[str, Any]] = []
         for lsid in local_busy:
@@ -1116,8 +1128,22 @@ class AcpBridge:
         for lsid in local_busy:
             if lsid not in all_busy_sids:
                 all_busy_sids.append(lsid)
+        for csid in claude_busy:
+            if csid not in all_busy_sids:
+                all_busy_sids.append(csid)
         total_agy_busy = len(acp_busy_sids) + len(bg_jobs)
         total_global_queued = len(global_chat_queued) + len(bg_queued)
+        claude_runs = [
+            {
+                "id": csid,
+                "kind": "chat",
+                "label": f"✦ Claude Code · {self._resolve_session_title(csid)}",
+                "model": "Claude",
+                "elapsedSec": 0,
+            }
+            for csid in claude_busy
+        ]
+        claude_total = len(claude_runs)
         local_total = len(local_runs)
         sys_total = len(system_jobs)
         sub_total = len(subagent_runs)
@@ -1140,9 +1166,11 @@ class AcpBridge:
             "subagentRuns": subagent_runs,
             "subagentCount": sub_total,
             "localRuns": local_runs,
+            "claudeRuns": claude_runs,
+            "claudeBusyCount": claude_total,
             "systemJobs": system_jobs,
             "systemJobCount": sys_total,
-            "totalActiveAll": total_agy_busy + sub_total + local_total + sys_total,
+            "totalActiveAll": total_agy_busy + sub_total + local_total + claude_total + sys_total,
         }
 
     def broadcast_pool_status(self) -> None:
@@ -2016,6 +2044,8 @@ class AcpBridge:
     def _is_session_busy(self, session_id: str) -> bool:
         if is_local_session_id(session_id) and hasattr(self, "local_llm"):
             return self.local_llm.is_busy(session_id)
+        if is_claude_session_id(session_id) and hasattr(self, "claude_code"):
+            return self.claude_code.is_busy(session_id)
         for w in self._alive_workers():
             with w.dispatch_lock:
                 if w.prompt_busy and w.active_prompt_session_id == session_id:
@@ -2091,6 +2121,8 @@ class AcpBridge:
             return res
 
     def stop(self) -> None:
+        if hasattr(self, "claude_code"):
+            self.claude_code.stop()
         with self.lifecycle_lock:
             self._reaper_stop.set()
             with self.pool_lock:
@@ -2285,6 +2317,8 @@ class AcpBridge:
         sid = session_id or self.current_session_id
         if sid and is_local_session_id(sid):
             return self.local_llm.list_queue(sid)
+        if sid and is_claude_session_id(sid):
+            return self.claude_code.list_queue(sid)
         out: list[dict[str, Any]] = []
         if sid:
             w = self.find_worker_by_session(sid)
@@ -2438,6 +2472,10 @@ class AcpBridge:
     def remove_queued_item(self, item_id: str) -> list[dict[str, Any]]:
         if item_id.startswith("locq_"):
             changed, snap, _ = self.local_llm.remove_queued_item(item_id)
+            if changed:
+                return snap
+        if item_id.startswith("clq_") and hasattr(self, "claude_code"):
+            changed, snap, _ = self.claude_code.remove_queued_item(item_id)
             if changed:
                 return snap
         if item_id.startswith("g"):
@@ -2912,6 +2950,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         cur_w = bridge.find_worker_by_session(cur_sid) if cur_sid else None
         if is_local_session_id(cur_sid):
             cfg_opts = bridge.local_llm.build_config_options(cur_sid)
+        elif is_claude_session_id(cur_sid):
+            cfg_opts = bridge.claude_code.build_config_options(cur_sid)
         else:
             cfg_opts = cur_w.last_config_options if cur_w and cur_w.last_config_options else bridge.last_config_options
         return {
@@ -2927,26 +2967,44 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             "queue": bridge.list_queue(cur_sid),
             "auth": bridge.get_auth_state(),
             "localProvider": bridge.local_llm.get_cached_status(),
+            "claudeProvider": bridge.claude_code.get_cached_status(),
+            "claudeQuota": bridge.claude_code.get_quota(force=False),
+            "claudeDefaultConfig": bridge.claude_code.build_config_options(None),
             "init": bridge.init_result,
         }
 
     def _get_analytics(qs: dict[str, list[str]]) -> Any:
-        try:
-            quota_snap = bridge.telemetry.get_quota(force=False)
-        except Exception:
+        src = _qs(qs, "source", "agy").strip().lower()
+        def _run():
             quota_snap = None
-        return _safe_call(lambda: bridge.analytics.get_analytics(
-            range_key=_qs(qs, "range", "latest_reset"),
-            model_filter=_qs(qs, "model"),
-            quota_snapshot=quota_snap,
-            period=_qs(qs, "period"),
-        ))
+            claude_data = None
+            if src == "claude":
+                cl_eng = getattr(bridge, "claude_code", None)
+                claude_data = cl_eng.get_analytics_sessions() if cl_eng is not None else ([], {})
+            else:
+                try:
+                    quota_snap = bridge.telemetry.get_quota(force=False)
+                except Exception:
+                    quota_snap = None
+            return bridge.analytics.get_analytics(
+                range_key=_qs(qs, "range", "latest_reset"),
+                model_filter=_qs(qs, "model"),
+                quota_snapshot=quota_snap,
+                period=_qs(qs, "period"),
+                source=src,
+                claude_sessions=claude_data,
+            )
+        return _safe_call(_run)
 
     def _get_context_inspect(qs: dict[str, list[str]]) -> Any:
         sid = _qs(qs, "sessionId", bridge.current_session_id or "")
         cwd = _qs(qs, "cwd", bridge.default_cwd or "")
         return _safe_call(lambda: _ok_status(inspect_session_context(
-            sid, cwd=cwd, telemetry=bridge.telemetry, local_llm=getattr(bridge, "local_llm", None),
+            sid,
+            cwd=cwd,
+            telemetry=bridge.telemetry,
+            local_llm=getattr(bridge, "local_llm", None),
+            claude_code=getattr(bridge, "claude_code", None),
         )))
 
     def _get_context_item(qs: dict[str, list[str]]) -> Any:
@@ -2956,7 +3014,12 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         except ValueError:
             return {"ok": False, "error": "無效的 stepIndex"}, 400
         def _run():
-            data = get_context_item_detail(sid, step_idx, local_llm=getattr(bridge, "local_llm", None))
+            data = get_context_item_detail(
+                sid,
+                step_idx,
+                local_llm=getattr(bridge, "local_llm", None),
+                claude_code=getattr(bridge, "claude_code", None),
+            )
             return data, (200 if data.get("ok") else 404)
         return _safe_call(_run)
 
@@ -2983,12 +3046,21 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             "local", bridge.local_llm.list_sessions(query=query), "sessionId"
         )
         tree["localProvider"] = bridge.local_llm.get_cached_status()
+        tree["claudeTree"] = bridge.claude_code.list_tree(
+            sessions_store=bridge.sessions_store,
+            include_archived=_qbool(qs, "archived"),
+            query=query,
+        )
+        tree["claudeRooms"] = tree["claudeTree"].get("sessions") or []
+        tree["claudeProvider"] = bridge.claude_code.get_cached_status()
         tree["chatrooms"] = bridge.chatrooms.list_rooms(query=query)
         return tree
 
     get_json_routes: dict[str, Callable[[dict[str, list[str]]], Any]] = {
         "/api/status": _get_status,
         "/api/local/status": lambda qs: bridge.local_llm.probe_status(force=_qbool(qs, "probe", "force")),
+        "/api/claude/status": lambda qs: bridge.claude_code.get_status(force=_qbool(qs, "probe", "force")),
+        "/api/claude/quota": lambda qs: bridge.claude_code.get_quota(force=_qbool(qs, "force", "probe")),
         "/api/settings": lambda _: {"ok": True, "settings": bridge.get_settings()},
         "/api/pool": lambda _: {"ok": True, "pool": bridge.get_pool_status()},
         "/api/bg-processes": lambda qs: list_bg_processes(
@@ -3004,6 +3076,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         "/api/analytics/tool": lambda qs: _safe_call(lambda: bridge.analytics.get_tool_calls_detail(
             tool_name=_qs(qs, "name"), range_key=_qs(qs, "range", "latest_reset"),
             model_filter=_qs(qs, "model"), period=_qs(qs, "period"),
+            source=_qs(qs, "source", "agy"), claude_engine=getattr(bridge, "claude_code", None),
         )),
         "/api/radar/status": lambda _: bridge.reddit_radar.get_status(),
         "/api/radar/adapters": lambda _: {
@@ -3027,7 +3100,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             lambda: (
                 bridge.local_llm.get_context(sid)
                 if is_local_session_id(sid := _qs(qs, "sessionId", bridge.current_session_id or ""))
-                else bridge.get_enriched_context(sid)
+                else (bridge.claude_code.get_context(sid) if is_claude_session_id(sid) else bridge.get_enriched_context(sid))
             ), status=400,
         ),
         "/api/sessions": lambda qs: _safe_call(lambda: {"ok": True, **bridge.rpc("session/list", {"cwd": _qs(qs, "cwd", bridge.default_cwd)}, timeout=15.0)}),
@@ -3130,6 +3203,17 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             "pool": bridge.get_pool_status(),
         }
 
+    def _post_claude_session_new(b: dict[str, Any]) -> dict[str, Any]:
+        sess = bridge.claude_code.create_session(
+            title=_bstr(b, "title"), model=_bstr(b, "model"), cwd=_bstr(b, "cwd", bridge.default_cwd),
+        )
+        bridge.current_session_id = sess["sessionId"]
+        return {
+            "ok": True, "sessionId": sess["sessionId"], "isClaude": True, "session": sess,
+            "configOptions": bridge.claude_code.build_config_options(sess["sessionId"]),
+            "pool": bridge.get_pool_status(),
+        }
+
     def _post_config(b: dict[str, Any]) -> Any:
         session_id = b.get("sessionId") or bridge.current_session_id
         if not session_id:
@@ -3139,6 +3223,10 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             if cid in ("model", "thought_level", "local_mode"):
                 return bridge.local_llm.set_session_config(session_id, cid, val)
             return {"ok": True, "configOptions": bridge.local_llm.build_config_options(session_id)}
+        if is_claude_session_id(session_id):
+            if cid in ("model", "effort", "permission_mode"):
+                return bridge.claude_code.set_session_config(session_id, cid, val)
+            return {"ok": True, "configOptions": bridge.claude_code.build_config_options(session_id)}
         w = bridge.find_worker_by_session(session_id)
         if w is None:
             return {"ok": False, "error": "Session is not attached to an active worker"}, 409
@@ -3168,6 +3256,13 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         inject_mem = bool(b.get("injectMemory", False))
         if is_local_session_id(session_id):
             out = bridge.local_llm.submit_prompt(session_id, blocks, inject_memory=inject_mem, cwd=_bstr(b, "cwd", bridge.default_cwd))
+        elif is_claude_session_id(session_id):
+            try:
+                out = bridge.claude_code.submit_prompt(session_id, blocks, cwd=_bstr(b, "cwd", bridge.default_cwd))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, 400
+            except FileNotFoundError as exc:
+                return {"ok": False, "error": str(exc)}, 404
         else:
             out = bridge.submit_prompt(session_id, blocks, mode=b.get("mode") or "queue", inject_memory=inject_mem)
         return {"ok": True, **out}
@@ -3176,6 +3271,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         sid = _bstr(b, "sessionId")
         if is_local_session_id(sid):
             res = bridge.local_llm.delete_session(sid)
+        elif is_claude_session_id(sid):
+            res = bridge.claude_code.delete_session(sid)
         else:
             res = bridge.sessions_store.delete(sid, purge_disk=bool(b.get("purgeDisk", False)))
             w = bridge.find_worker_by_session(sid)
@@ -3257,7 +3354,12 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
     def _post_cancel(b: dict[str, Any]) -> dict[str, Any]:
         sid = b.get("sessionId") or bridge.current_session_id
-        (bridge.local_llm.cancel_turn if is_local_session_id(sid) else bridge.cancel_active_turn)(sid)
+        if is_local_session_id(sid):
+            bridge.local_llm.cancel_turn(sid)
+        elif is_claude_session_id(sid):
+            bridge.claude_code.cancel_turn(sid)
+        else:
+            bridge.cancel_active_turn(sid)
         return {"ok": True}
 
     def _post_reactions(b: dict[str, Any]) -> dict[str, Any]:
@@ -3310,6 +3412,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             enabled=b.get("enabled") if "enabled" in b else None, blocked=b.get("blocked") if "blocked" in b else None, source="owner",
         ),
         "/api/local/session/new": _post_local_session_new,
+        "/api/claude/session/new": _post_claude_session_new,
         "/api/config": _post_config,
         "/api/settings": lambda b: bridge.update_settings(b),
         "/api/profile/ui": _post_profile_ui,
@@ -3328,7 +3431,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         "/api/interject": _post_prompt,
         "/api/sessions/rename": lambda b: (
             bridge.local_llm.rename_session(sid, _bstr(b, "title"))
-            if is_local_session_id(sid := _bstr(b, "sessionId")) else bridge.sessions_store.rename(sid, _bstr(b, "title"))
+            if is_local_session_id(sid := _bstr(b, "sessionId"))
+            else (bridge.claude_code.rename_session(sid, _bstr(b, "title")) if is_claude_session_id(sid) else bridge.sessions_store.rename(sid, _bstr(b, "title")))
         ),
         "/api/sessions/pin": lambda b: bridge.sessions_store.set_pinned(_bstr(b, "sessionId"), bool(b.get("pinned", True))),
         "/api/sessions/reorder": lambda b: bridge.sessions_store.reorder(
@@ -3586,7 +3690,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             parsed = urlparse(self.path)
             path = parsed.path
 
-            if path in ("/", "/index.html"):
+            if path in ("/", "/index.html", "/claude", "/claude/"):
                 html_text = (HERE / "index.html").read_text(encoding="utf-8")
                 meta_tag = f'<meta name="agy-csrf" content="{token}" />\n'
                 if "</head>" in html_text:
@@ -3835,6 +3939,9 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 try:
                     if is_local_session_id(sid):
                         self._send_json(bridge.local_llm.get_history(sid, before=before, limit=limit))
+                        return
+                    if is_claude_session_id(sid):
+                        self._send_json(bridge.claude_code.get_history(sid, before=before, limit=limit))
                         return
                     hist = bridge.telemetry.get_history(sid, before=before, limit=limit)
                     items = [dict(it) for it in (hist.get("items") or [])]
@@ -4302,6 +4409,27 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
                 if parsed.path == "/api/session/load":
                     session_id = body["sessionId"]
+                    if is_claude_session_id(session_id):
+                        sess = bridge.claude_code.get_session(session_id)
+                        if sess is None:
+                            self._send_json({"ok": False, "error": "找不到該 Claude Code 對話"}, status=404)
+                            return
+                        bridge.current_session_id = session_id
+                        is_busy = bridge.claude_code.is_busy(session_id)
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "sessionId": session_id,
+                                "isClaude": True,
+                                "reattachedRunning": is_busy,
+                                "isBusy": is_busy,
+                                "queue": bridge.claude_code.list_queue(session_id),
+                                "liveTurn": bridge.claude_code.get_live_turn_snapshot(session_id) if is_busy else None,
+                                "configOptions": bridge.claude_code.build_config_options(session_id),
+                                "pool": bridge.get_pool_status(),
+                            }
+                        )
+                        return
                     if is_local_session_id(session_id):
                         sess = bridge.local_llm.get_session(session_id)
                         if sess is None:

@@ -426,7 +426,8 @@
         if (targetIdx < 0) return;
         allSecIds.splice(after ? targetIdx + 1 : targetIdx, 0, srcId);
         try {
-          await window.api("/api/sessions/reorder", { section: "__sections__", order: allSecIds });
+          const secStoreKey = (typeof window.getWorkbenchMode === "function" && window.getWorkbenchMode() === "claude") ? "__claude_sections__" : "__sections__";
+          await window.api("/api/sessions/reorder", { section: secStoreKey, order: allSecIds });
           await loadSessionsTree();
         } catch (err) {
           window.log?.("[reorder-section] " + err.message);
@@ -640,13 +641,66 @@
     return wrap;
   }
 
+  let lastRenderedWorkbench = "";
+  let sessionsLoadSeq = 0;
+
+  function renderSessionLoading(box, isClaudeWb, hasExistingRows) {
+    if (!box) return;
+    if (hasExistingRows) {
+      if (!box.querySelector(".sess-scan-bar")) {
+        const bar = document.createElement("div");
+        bar.className = "sess-scan-bar";
+        bar.title = isClaudeWb ? "正在掃描 Claude Code 對話…" : "正在掃描 AGY 對話…";
+        box.prepend(bar);
+      }
+      return;
+    }
+    const label = isClaudeWb
+      ? "正在掃描本機 Claude Code 對話…"
+      : "正在掃描本機 AGY 對話…";
+    const sub = isClaudeWb
+      ? "讀取 WebUI 與本機 CLI 歷史紀錄中"
+      : "讀取專案對話與子代理紀錄中";
+    box.innerHTML =
+      `<div class="sess-loading-card" role="status" aria-live="polite">` +
+        `<div class="sess-loading-title"><span class="sess-loading-dot"></span><span>${label}</span></div>` +
+        `<div class="sess-progress-track"><div class="sess-progress-bar"></div></div>` +
+        `<div style="font-size:10.5px;opacity:.8">${sub}</div>` +
+      `</div>`;
+  }
+
   async function loadSessionsTree() {
     const cwd = ($id("cwdInput")?.value || "").trim();
     const q = ($id("sessSearch")?.value || "").trim();
-    const url = `/api/sessions/tree?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}&archived=${showArchived ? "1" : "0"}`;
-    const data = await window.api(url);
     const box = $id("sessionList");
+    const isClaudeWb = typeof window.getWorkbenchMode === "function" && window.getWorkbenchMode() === "claude";
+    const curWb = isClaudeWb ? "claude" : "agy";
+    const mySeq = ++sessionsLoadSeq;
+    const hasExisting = Boolean(
+      box &&
+      lastRenderedWorkbench === curWb &&
+      box.children.length > 0 &&
+      !box.querySelector(".sess-loading-card")
+    );
+    renderSessionLoading(box, isClaudeWb, hasExisting);
+
+    const url = `/api/sessions/tree?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}&archived=${showArchived ? "1" : "0"}`;
+    let data;
+    try {
+      data = await window.api(url);
+    } catch (err) {
+      if (mySeq === sessionsLoadSeq && box) {
+        box.querySelector(".sess-scan-bar")?.remove();
+        if (!hasExisting) {
+          const msg = window.escapeHtml ? window.escapeHtml(err?.message || "載入失敗") : String(err?.message || "載入失敗");
+          box.innerHTML = `<div class="sess-loading-card" role="alert"><div class="sess-loading-title">掃描對話失敗</div><div style="font-size:10.5px;color:#fca5a5">${msg}</div></div>`;
+        }
+      }
+      throw err;
+    }
+    if (mySeq !== sessionsLoadSeq) return data.sessions || [];
     if (!box) return data.sessions || [];
+    lastRenderedWorkbench = curWb;
     box.innerHTML = "";
 
     const archBtn = $id("sessArchivedToggle");
@@ -657,15 +711,197 @@
     }
     $id("sessGroupToggle")?.classList.toggle("on", groupedMode);
 
+    if (data.claudeProvider && typeof window.renderClaudeCliStatus === "function") {
+      window.renderClaudeCliStatus(data.claudeProvider);
+    }
+    if (data.claudeTree?.summary && typeof window.renderClaudeUsageDock === "function") {
+      window.renderClaudeUsageDock(data.claudeTree.summary);
+    }
+    if (data.localProvider && window.V07?.renderLocalProvider) {
+      window.V07.renderLocalProvider(data.localProvider);
+    }
+
+    if (typeof window.getWorkbenchMode === "function" && window.getWorkbenchMode() === "claude") {
+      const clTree = data.claudeTree || {};
+      const clAll = clTree.sessions || [];
+      const clPinned = clTree.pinned || [];
+      const clGroups = clTree.groups || [];
+      if (archBtn) {
+        archBtn.classList.toggle("on", showArchived);
+        archBtn.textContent = clTree.archivedCount ? `📦 ${clTree.archivedCount}` : "📦";
+        archBtn.title = showArchived ? "隱藏已封存對話" : `顯示已封存對話 (${clTree.archivedCount || 0})`;
+      }
+      if (!clAll.length) {
+        if (q) {
+          box.innerHTML = `<div style="font-size:11.5px; color:var(--muted); padding:8px; text-align:center">沒有符合條件的 Claude Code 對話</div>`;
+        } else {
+          const emptyBtn = document.createElement("button");
+          emptyBtn.className = "local-empty-cta";
+          emptyBtn.textContent = "＋ 開一間 Claude Code 對話";
+          emptyBtn.onclick = () => window.newClaudeSession?.();
+          box.appendChild(emptyBtn);
+        }
+        return [];
+      }
+
+      const renderClaudeRow = (cr, sectionKey) => {
+        const row = document.createElement("div");
+        const isRunning = Boolean(window.state?.busySessions?.has(cr.sessionId));
+        row.className = "sess-row" + (cr.sessionId === window.state?.sessionId ? " active" : "") + (cr.archived ? " archived" : "") + (isRunning ? " is-running" : "");
+        row.dataset.sessionId = cr.sessionId;
+        wireDragRow(row, { kind: "claude", section: sectionKey, id: cr.sessionId, pinned: Boolean(cr.pinned) });
+        const mainBtn = document.createElement("button");
+        mainBtn.className = "sess-main-btn";
+        const pinPrefix = cr.pinned ? "📌 " : "";
+        const dotColor = cr.modelColor || "#d97757";
+        const metaParts = [(cr.updatedAt || "").replace("T", " ").slice(0, 16), cr.modelLabel || cr.model || "default"];
+        if (!groupedMode && cr.workspaceName) metaParts.push(cr.workspaceName);
+        if (Number(cr.costUsd || 0) > 0) metaParts.push(`$${Number(cr.costUsd).toFixed(cr.costUsd < 0.01 ? 4 : 2)}`);
+        if (cr.archived) metaParts.push("已封存");
+        mainBtn.innerHTML =
+          `<div class="sess-title sess-title-flex" title="${escapeHtml(cr.title)}"><span class="sess-model-dot" style="background:${escapeHtml(dotColor)};color:${escapeHtml(dotColor)}"></span><span class="sess-title-text">${escapeHtml(pinPrefix + cr.title)}</span><span class="sess-running-pill"${isRunning ? "" : ' style="display:none"'}>⚡ 執行中</span></div>` +
+          `<div class="sess-meta">${escapeHtml(metaParts.filter(Boolean).join(" · "))}</div>`;
+        mainBtn.onclick = () => {
+          if (cr.cwd && $id("cwdInput")) {
+            $id("cwdInput").value = cr.cwd;
+            localStorage.setItem("agy_webui_cwd", cr.cwd);
+          }
+          if (currentView !== "chat") switchView("chat");
+          window.attachSession(cr.sessionId);
+        };
+        row.appendChild(mainBtn);
+        attachSessRowMenu(row, [
+          {
+            icon: cr.pinned ? "📍" : "📌",
+            label: cr.pinned ? "取消置頂" : "置頂對話",
+            onClick: async () => {
+              await window.api("/api/sessions/pin", { sessionId: cr.sessionId, pinned: !cr.pinned });
+              await loadSessionsTree();
+            },
+          },
+          {
+            icon: "✏️",
+            label: "重新命名",
+            onClick: async () => {
+              const next = prompt("輸入新的 Claude Code 對話名稱：", cr.customTitle || cr.title || "");
+              if (next === null) return;
+              await window.api("/api/sessions/rename", { sessionId: cr.sessionId, title: next });
+              await loadSessionsTree();
+            },
+          },
+          {
+            icon: cr.archived ? "♻️" : "📦",
+            label: cr.archived ? "取消封存" : "封存隱藏",
+            onClick: async () => {
+              await window.api("/api/sessions/archive", { sessionId: cr.sessionId, archived: !cr.archived });
+              await loadSessionsTree();
+            },
+          },
+          { divider: true },
+          {
+            icon: "🗑️",
+            label: "刪除對話",
+            danger: true,
+            onClick: async () => {
+              if (!confirm(`確定刪除 Claude Code 對話「${cr.title}」？`)) return;
+              await window.api("/api/sessions/delete", { sessionId: cr.sessionId });
+              if (window.state?.sessionId === cr.sessionId) {
+                window.state.sessionId = null;
+                localStorage.removeItem("agy_webui_last_claude_session");
+                if ($id("chat")) $id("chat").innerHTML = "";
+                if ($id("sessInfo")) $id("sessInfo").textContent = "已刪除 Claude Code 對話";
+                if (typeof window.setBusy === "function") window.setBusy(false);
+              }
+              await loadSessionsTree();
+            },
+          },
+        ]);
+        return row;
+      };
+
+      const clSectionBlocks = [];
+      if (clPinned.length) {
+        const pinKey = "__claude_pinned__";
+        const isPinCollapsed = collapsedGroups.has(pinKey) && !q;
+        const sec = document.createElement("div");
+        sec.className = "sess-section";
+        const hdr = document.createElement("div");
+        hdr.className = "sess-group-hdr";
+        hdr.title = "點一下收合／展開；按住拖曳可移動整個置頂資料夾順序";
+        hdr.innerHTML = `<span><span class="drag-grip">⠿</span> ${isPinCollapsed ? "▸" : "▾"} 📌 置頂對話</span><span class="cnt">${clPinned.length}</span>`;
+        hdr.onclick = () => {
+          if (collapsedGroups.has(pinKey)) collapsedGroups.delete(pinKey);
+          else collapsedGroups.add(pinKey);
+          saveCollapsedGroups();
+          loadSessionsTree();
+        };
+        wireDragSection(sec, hdr, "sec:claude_pinned");
+        sec.appendChild(hdr);
+        if (!isPinCollapsed) {
+          for (const s of clPinned) sec.appendChild(renderClaudeRow(s, "claude_pinned"));
+        }
+        clSectionBlocks.push({ id: "sec:claude_pinned", el: sec });
+      }
+
+      if (groupedMode) {
+        for (const g of clGroups) {
+          const key = "__cl_grp__" + (g.cwd || "__default__");
+          const secKey = "claude_group:" + (g.cwd || "__default__");
+          const secId = "sec:" + secKey;
+          const isCollapsed = collapsedGroups.has(key) && !q;
+          const sec = document.createElement("div");
+          sec.className = "sess-section";
+          const hdr = document.createElement("div");
+          hdr.className = "sess-group-hdr";
+          hdr.title = `${g.cwd || ""}\n點一下收合／展開；按住拖曳可移動整個資料夾順序`;
+          hdr.innerHTML = `<span><span class="drag-grip">⠿</span> ${isCollapsed ? "▸" : "▾"} 📁 ${escapeHtml(g.name)}</span><span class="cnt">${g.sessions.length}</span>`;
+          hdr.onclick = () => {
+            if (collapsedGroups.has(key)) collapsedGroups.delete(key);
+            else collapsedGroups.add(key);
+            saveCollapsedGroups();
+            loadSessionsTree();
+          };
+          wireDragSection(sec, hdr, secId);
+          sec.appendChild(hdr);
+          if (!isCollapsed) {
+            for (const s of g.sessions) sec.appendChild(renderClaudeRow(s, secKey));
+          }
+          clSectionBlocks.push({ id: secId, el: sec });
+        }
+      } else {
+        const normalAll = clAll.filter((x) => !x.pinned);
+        if (normalAll.length) {
+          const sec = document.createElement("div");
+          sec.className = "sess-section";
+          const hdr = document.createElement("div");
+          hdr.className = "sess-group-hdr";
+          hdr.innerHTML = `<span><span class="drag-grip">⠿</span> ✦ 所有 Claude 對話</span><span class="cnt">${normalAll.length}</span>`;
+          wireDragSection(sec, hdr, "sec:claude_all");
+          sec.appendChild(hdr);
+          for (const s of normalAll) sec.appendChild(renderClaudeRow(s, "claude_all"));
+          clSectionBlocks.push({ id: "sec:claude_all", el: sec });
+        }
+      }
+
+      const savedSecOrder = Array.isArray(clTree.sectionOrder) ? clTree.sectionOrder : [];
+      if (savedSecOrder.length) {
+        const rank = new Map(savedSecOrder.map((id, idx) => [id, idx]));
+        clSectionBlocks.sort((a, b) => {
+          const ra = rank.has(a.id) ? rank.get(a.id) : 9999;
+          const rb = rank.has(b.id) ? rank.get(b.id) : 9999;
+          return ra - rb;
+        });
+      }
+      for (const blk of clSectionBlocks) box.appendChild(blk.el);
+      return clAll;
+    }
+
     const pinned = data.pinned || [];
     const catRooms = data.catRooms || [];
     const localRooms = data.localRooms || [];
     const chatrooms = data.chatrooms || null;
     const groups = data.groups || [];
     const all = data.sessions || [];
-    if (data.localProvider && window.V07?.renderLocalProvider) {
-      window.V07.renderLocalProvider(data.localProvider);
-    }
 
     const hasChatrooms = Boolean(chatrooms && (chatrooms.all || []).length);
     if (!all.length && !catRooms.length && !localRooms.length && !hasChatrooms) {
@@ -785,6 +1021,7 @@
       }
       sectionBlocks.push({ id: "sec:cat_rooms", el: sec });
     }
+
 
     if (localRooms.length || (!q && data.localProvider?.enabled !== false)) {
       const locKey = "__local_rooms__";

@@ -32,3 +32,6 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Personal local scripts & overrides
+local/

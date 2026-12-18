@@ -652,7 +652,7 @@
     if (!wrap || !pill || !txt) return;
     const appState = window.state || {};
     const ctx = appState.lastContext;
-    if (!ctx || ctx.isLocal || !ctx.available) {
+    if (!ctx || ctx.isLocal || ctx.isClaude || !ctx.available) {
       wrap.style.display = "none";
       return;
     }

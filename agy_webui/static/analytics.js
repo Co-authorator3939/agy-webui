@@ -196,7 +196,7 @@
   async function handleModelChange(selEl, opt, prevValue) {
     const targetVal = selEl.value;
     if (!window.state?.sessionId || targetVal === prevValue) return;
-    if (String(window.state.sessionId).startsWith("local_")) {
+    if (String(window.state.sessionId).startsWith("local_") || String(window.state.sessionId).startsWith("claude_")) {
       try {
         const r = await window.api("/api/config", {
           sessionId: window.state.sessionId,
@@ -513,14 +513,24 @@
   /* =========================================================
    * 6. 📊 Cosmic Analytics Dashboard
    * ========================================================= */
+  function isClaudeWorkbench() {
+    return document.body.classList.contains("workbench-claude") || window.state?.workbenchMode === "claude";
+  }
+
   async function loadAnalytics() {
     const sub = $id("anSubtitle");
-    if (sub) sub.textContent = "0-Token 掃描本機所有對話與子代理紀錄中…";
+    const clMode = isClaudeWorkbench();
+    if (sub) {
+      sub.textContent = clMode
+        ? "0-Token 掃描本機 Claude Code 對話紀錄（WebUI + CLI）中…"
+        : "0-Token 掃描本機所有對話與子代理紀錄中…";
+    }
     try {
       const qs = new URLSearchParams({
         range: currentRange || "latest_reset",
         period: currentPeriod || "",
         model: currentModelFilter || "",
+        source: clMode ? "claude" : "agy",
       });
       const url = `/api/analytics?${qs.toString()}`;
       analyticsData = await window.api(url);
@@ -699,7 +709,8 @@
     const rngNames = { today: "今日 (24H)", "7d": "近 7 天", "30d": "近 30 天", all: "創帳號至今" };
     const winTitle = aw.label || rngNames[d.range] || d.range;
     const winDesc = aw.rangeDesc ? `（${aw.rangeDesc}）` : "";
-    $id("anSubtitle").textContent = `${winTitle}${winDesc} · 已掃描 ${d.brainsScanned} 個大腦檔案（0-Token · 耗時 ${d.scanMs}ms）`;
+    const scanUnit = isClaudeWorkbench() ? "個 Claude Code 對話" : "個大腦檔案";
+    $id("anSubtitle").textContent = `${winTitle}${winDesc} · 已掃描 ${d.brainsScanned} ${scanUnit}（0-Token · 耗時 ${d.scanMs}ms）`;
 
     // 0. Sync multi-dimension controls & historical comparison ledger
     if (d.timeDimensions) renderTimeDimensions(d.timeDimensions);
@@ -1578,7 +1589,13 @@
     if (searchEl) searchEl.value = "";
     bd.classList.add("show");
     try {
-      const qs = new URLSearchParams({ name: toolName, range: currentRange, model: currentModelFilter });
+      const qs = new URLSearchParams({
+        name: toolName,
+        range: currentRange,
+        period: currentPeriod || "",
+        model: currentModelFilter,
+        source: isClaudeWorkbench() ? "claude" : "agy",
+      });
       const data = await window.api(`/api/analytics/tool?${qs.toString()}`);
       toolDetailCache = data;
       const pct = data.totalMatched ? ((data.okCount / data.totalMatched) * 100).toFixed(1) : "100.0";

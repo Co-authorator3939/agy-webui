@@ -902,6 +902,8 @@ class AnalyticsEngine:
         model_filter: str = "",
         quota_snapshot: dict[str, Any] | None = None,
         period: str = "",
+        source: str = "agy",
+        claude_sessions: tuple[list[dict[str, Any]], dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         now_dt = datetime.now(TZ_TW)
@@ -922,14 +924,25 @@ class AnalyticsEngine:
             return True
 
         mf = (model_filter or "").strip().lower()
-        titles, parents, subagent_ids = self._resolve_titles_and_parents()
-
-        # Scan all brains
-        brain_ids: list[str] = []
-        if BRAIN_ROOT.is_dir():
-            for d in BRAIN_ROOT.iterdir():
-                if d.is_dir() and SAFE_SESSION_RE.match(d.name):
-                    brain_ids.append(d.name)
+        is_claude_src = (source or "").strip().lower() == "claude"
+        claude_parsed_map: dict[str, dict[str, Any]] = {}
+        if is_claude_src:
+            c_list, c_titles = claude_sessions if claude_sessions is not None else ([], {})
+            titles = dict(c_titles)
+            parents, subagent_ids = {}, set()
+            brain_ids = []
+            for cp in c_list:
+                csid = str(cp.get("sessionId") or "")
+                if csid:
+                    brain_ids.append(csid)
+                    claude_parsed_map[csid] = cp
+        else:
+            titles, parents, subagent_ids = self._resolve_titles_and_parents()
+            brain_ids = []
+            if BRAIN_ROOT.is_dir():
+                for d in BRAIN_ROOT.iterdir():
+                    if d.is_dir() and SAFE_SESSION_RE.match(d.name):
+                        brain_ids.append(d.name)
 
         total_in = 0
         total_cache = 0
@@ -1024,7 +1037,7 @@ class AnalyticsEngine:
                 series_map[day_str] = {"key": day_str, "uncached": 0, "cacheRead": 0, "output": 0, "steps": 0, "errors": 0}
 
         for sid in brain_ids:
-            parsed = self.get_session_parsed(sid)
+            parsed = claude_parsed_map.get(sid) if is_claude_src else self.get_session_parsed(sid)
             if not parsed:
                 continue
 
@@ -1202,7 +1215,7 @@ class AnalyticsEngine:
         local_chats_dir = getattr(self._sessions, "data_dir", None)
         local_dir = (Path(local_chats_dir) / "local_chats") if local_chats_dir else None
         local_scanned = 0
-        if local_dir and local_dir.is_dir():
+        if not is_claude_src and local_dir and local_dir.is_dir():
             for lp in sorted(local_dir.glob("local_*.json")):
                 try:
                     lobj = json.loads(lp.read_text(encoding="utf-8"))
@@ -1692,6 +1705,7 @@ class AnalyticsEngine:
 
         return {
             "ok": True,
+            "source": "claude" if is_claude_src else "agy",
             "range": rk,
             "period": win["period"],
             "modelFilter": mf,
@@ -2961,6 +2975,8 @@ class AnalyticsEngine:
         model_filter: str = "",
         limit: int = 200,
         period: str = "",
+        source: str = "agy",
+        claude_engine: Any = None,
     ) -> dict[str, Any]:
         """Return detailed drill-down history for a specific tool across all brains in range."""
         tname_target = (tool_name or "").strip()
@@ -2976,8 +2992,79 @@ class AnalyticsEngine:
         end_ts = float(win["endTs"])
 
         mf = (model_filter or "").strip().lower()
-        titles, parents, subagent_ids = self._resolve_titles_and_parents()
+        src_mode = (source or "agy").strip().lower()
         items: list[dict[str, Any]] = []
+
+        if src_mode == "claude":
+            if claude_engine is not None and hasattr(claude_engine, "list_sessions"):
+                for s_meta in (claude_engine.list_sessions() or []):
+                    sid = str(s_meta.get("sessionId") or "")
+                    if not sid:
+                        continue
+                    title = str(s_meta.get("title") or f"Claude {sid[:8]}")
+                    hist = claude_engine.get_history(sid, limit=100) if hasattr(claude_engine, "get_history") else {}
+                    for m in (hist.get("items") or []):
+                        if m.get("role") == "user":
+                            continue
+                        ts = _parse_iso_ts(str(m.get("createdAt") or ""))
+                        if (cutoff_ts > 0 and ts < cutoff_ts) or (end_ts > 0 and ts >= end_ts):
+                            continue
+                        model = str(m.get("model") or s_meta.get("model") or "claude-sonnet")
+                        m_key, m_label, m_emoji, m_color = classify_model(model)
+                        if mf and mf not in m_key and mf not in model.lower():
+                            continue
+                        for t in (m.get("tools") or []):
+                            if not isinstance(t, dict):
+                                continue
+                            tn = str(t.get("name") or "").strip() or str(t.get("title") or "").split(":", 1)[0].strip()
+                            if tn != tname_target and tn.lower() != tname_target.lower():
+                                continue
+                            raw_in = str(t.get("rawInput") or "")
+                            raw_out = str(t.get("rawOutput") or "")
+                            st = str(t.get("status") or "").lower()
+                            is_err = st in ("error", "failed")
+                            args_dict: dict[str, str] = {}
+                            if raw_in:
+                                try:
+                                    parsed_in = json.loads(raw_in)
+                                    if isinstance(parsed_in, dict):
+                                        args_dict = {str(k): _redact_secrets(_clean_arg_str(v))[:1200] for k, v in parsed_in.items()}
+                                    else:
+                                        args_dict = {"input": _redact_secrets(raw_in)[:1200]}
+                                except Exception:
+                                    args_dict = {"input": _redact_secrets(raw_in)[:1200]}
+                            out_clean = _redact_secrets(raw_out)
+                            items.append({
+                                "ts": ts,
+                                "at": datetime.fromtimestamp(ts, TZ_TW).strftime("%Y-%m-%d %H:%M:%S") if ts > 0 else "-",
+                                "sessionId": sid,
+                                "sessionTitle": title,
+                                "isSubagent": False,
+                                "parentId": "",
+                                "model": m_label,
+                                "emoji": m_emoji,
+                                "color": m_color,
+                                "summary": _redact_secrets(self._summarize_tool_call(tn, args_dict)),
+                                "args": args_dict,
+                                "ok": not is_err,
+                                "error": out_clean[:300] if is_err else "",
+                                "outputPreview": out_clean[:900] + ("…" if len(out_clean) > 900 else ""),
+                            })
+            items.sort(key=lambda x: x["ts"], reverse=True)
+            total_matched = len(items)
+            ok_cnt = sum(1 for x in items if x["ok"])
+            fail_cnt = total_matched - ok_cnt
+            return {
+                "ok": True,
+                "toolName": tname_target,
+                "range": rk,
+                "totalMatched": total_matched,
+                "okCount": ok_cnt,
+                "failCount": fail_cnt,
+                "items": items[: max(1, min(300, int(limit)))],
+            }
+
+        titles, parents, subagent_ids = self._resolve_titles_and_parents()
 
         if BRAIN_ROOT.is_dir():
             for d in BRAIN_ROOT.iterdir():
