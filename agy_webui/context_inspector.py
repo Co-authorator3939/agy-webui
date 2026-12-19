@@ -432,12 +432,196 @@ def _inspect_local_session(session_id: str, local_llm: Any, cwd: str = "") -> di
     }
 
 
+def _is_claude_sid(session_id: str) -> bool:
+    sid = (session_id or "").strip()
+    return sid.startswith("claude_") or sid.startswith("claude-cli_")
+
+
+def _inspect_claude_session(session_id: str, claude_code: Any, cwd: str = "") -> dict[str, Any]:
+    """Inspect a Claude Code session (WebUI or native CLI JSONL, 0 extra tokens)."""
+    sess = claude_code.get_session(session_id) if claude_code and hasattr(claude_code, "get_session") else None
+    if not sess:
+        return {"ok": False, "error": "找不到 Claude Code 對話資料"}
+
+    ctx_snap = claude_code.get_context(session_id) if hasattr(claude_code, "get_context") else {}
+    hist = claude_code.get_history(session_id, limit=100) if hasattr(claude_code, "get_history") else {}
+    all_items = list(hist.get("items") or [])
+
+    sess_cwd = str(sess.get("cwd") or cwd or "").strip()
+    max_window = int(ctx_snap.get("maxWindow") or 200000)
+    model_name = str(ctx_snap.get("model") or sess.get("model") or "✦ Claude").strip()
+    perm_mode = str(sess.get("permissionMode") or "default")
+    effort = str(sess.get("effort") or "default")
+    source_tag = "本機 CLI 紀錄" if sess.get("source") == "cli" else "WebUI 對話"
+
+    # Look for CLAUDE.md in session cwd (and fallback ~/.claude/CLAUDE.md)
+    claude_md_content = ""
+    claude_md_path = ""
+    candidates: list[Path] = []
+    if sess_cwd:
+        candidates.append(Path(sess_cwd) / "CLAUDE.md")
+        candidates.append(Path(sess_cwd) / ".claude" / "CLAUDE.md")
+    candidates.append(Path.home() / ".claude" / "CLAUDE.md")
+    for p in candidates:
+        try:
+            if p.is_file():
+                claude_md_content = _redact_secrets(p.read_text(encoding="utf-8", errors="replace"))
+                claude_md_path = str(p)
+                break
+        except OSError:
+            continue
+
+    items: list[dict[str, Any]] = []
+    heavy: list[dict[str, Any]] = []
+    tool_output_count = 0
+    total_msg_tok = 0
+    tool_names_seen: list[str] = []
+
+    for msg in all_items:
+        idx = int(msg["index"]) if msg.get("index") is not None else len(items)
+        role = str(msg.get("role") or "")
+        if role not in ("user", "ai", "assistant"):
+            continue
+        is_user = role == "user"
+        content = _redact_secrets(str(msg.get("text") or ""))
+        thoughts_list = msg.get("thoughts") or []
+        thinking = _redact_secrets("\n".join(str(x) for x in thoughts_list if x))
+        tools = list(msg.get("tools") or [])
+        tool_output_count += len(tools)
+
+        tool_chars = 0
+        tool_names: list[str] = []
+        for t in tools:
+            if isinstance(t, dict):
+                tn = str(t.get("title") or "").strip()
+                if tn:
+                    tool_names.append(tn)
+                    if tn not in tool_names_seen:
+                        tool_names_seen.append(tn)
+                tool_chars += len(str(t.get("rawOutput") or "")) + len(str(t.get("rawInput") or ""))
+        tok = _est_tokens(content) + int(_est_tokens(thinking) * 0.45) + int(tool_chars / 3.5)
+        total_msg_tok += tok
+
+        if is_user:
+            label = "使用者訊息"
+            cat = "dialogue"
+        elif tools:
+            uniq_tools = list(dict.fromkeys(tool_names))
+            brief_tools = ", ".join(uniq_tools[:3]) + (f" +{len(uniq_tools) - 3}" if len(uniq_tools) > 3 else "")
+            label = f"Claude 回覆（🔧 {len(tools)} 次：{brief_tools}）" if brief_tools else f"Claude 回覆（🔧 {len(tools)} 次工具）"
+            cat = "tool"
+        else:
+            label = "Claude 回覆"
+            cat = "dialogue"
+
+        preview_src = content or (f"[執行 {len(tools)} 次工具：" + ", ".join(tool_names[:4]) + "]" if tools else "") or thinking
+        entry = {
+            "id": f"claude:{idx}",
+            "stepIndex": idx,
+            "kind": "user" if is_user else ("tool" if tools and not content else "assistant"),
+            "category": cat,
+            "label": f"#{idx + 1} {label}",
+            "toolName": tool_names[0] if tool_names else "",
+            "tokens": tok,
+            "chars": len(content) + len(thinking) + tool_chars,
+            "preview": _preview(preview_src, 220),
+            "createdAt": str(msg.get("createdAt") or ""),
+            "mediaCount": 0,
+            "truncatedInCompact": False,
+        }
+        items.append(entry)
+        heavy.append(entry)
+
+    sys_tok = _est_tokens(claude_md_content)
+    api_total = int(ctx_snap.get("totalContextTokens") or 0)
+    total_tok = api_total if api_total > 0 else (sys_tok + total_msg_tok)
+    used_pct = float(ctx_snap.get("usedPct") if ctx_snap.get("usedPct") is not None and api_total > 0 else round(min(100.0, (total_tok / max(1, max_window)) * 100.0), 1))
+    cache_hit_pct = float(ctx_snap.get("cacheHitPct") or 0.0)
+    heavy.sort(key=lambda x: int(x.get("tokens") or 0), reverse=True)
+
+    segs: list[dict[str, Any]] = []
+    if sys_tok > 0:
+        segs.append({"key": "system", "label": "CLAUDE.md 規則", "tokens": sys_tok, "color": "#94a3b8"})
+    cache_read_tok = int(ctx_snap.get("cacheReadTokens") or 0)
+    out_tok = int(ctx_snap.get("outputTokens") or 0)
+    if api_total > 0:
+        fresh_in = max(0, int(ctx_snap.get("inputTokens") or 0) - cache_read_tok)
+        if cache_read_tok > 0:
+            segs.append({"key": "cache", "label": "Prompt 快取命中", "tokens": cache_read_tok, "color": "#2dd4bf"})
+        if fresh_in > 0:
+            segs.append({"key": "messages", "label": "新鮮輸入 Context", "tokens": fresh_in, "color": "#d97757"})
+        if out_tok > 0:
+            segs.append({"key": "output", "label": "模型輸出", "tokens": out_tok, "color": "#f59e0b"})
+    else:
+        segs.append({"key": "messages", "label": "對話與工具估算", "tokens": total_msg_tok, "color": "#d97757"})
+
+    tool_groups: list[dict[str, Any]] = []
+    if tool_names_seen:
+        tool_groups.append({
+            "name": "本對話使用之 Claude Code 工具",
+            "tools": tool_names_seen,
+            "toolCount": len(tool_names_seen),
+            "schemaTokens": 0,
+        })
+
+    return {
+        "ok": True,
+        "sessionId": session_id,
+        "mode": "claude",
+        "updatedAt": int(time.time()),
+        "summary": {
+            "totalTokens": total_tok,
+            "maxWindow": max_window,
+            "usedPct": used_pct,
+            "cacheHitPct": cache_hit_pct,
+            "model": model_name,
+            "hasCheckpoint": False,
+            "checkpointAt": "",
+            "windowSteps": len(items),
+            "windowMessages": len(items),
+            "toolOutputCount": tool_output_count,
+            "mediaCount": 0,
+            "segments": segs,
+        },
+        "capsule": {
+            "present": False,
+            "stepIndex": -1,
+            "createdAt": "",
+            "tokens": 0,
+            "chars": 0,
+            "text": "",
+            "artifactsMentioned": 0,
+            "subagentsMentioned": 0,
+            "sections": [],
+        },
+        "topHeavy": heavy[:12],
+        "turnDeltas": [],
+        "items": items,
+        "rulesAndEnv": {
+            "geminiMd": {
+                "found": bool(claude_md_content),
+                "path": claude_md_path or "未偵測到 CLAUDE.md",
+                "tokens": sys_tok,
+                "chars": len(claude_md_content),
+                "content": claude_md_content,
+            },
+            "mcpServers": tool_groups,
+            "artifacts": {"totalFiles": 0, "userUploadedCount": 0, "recent": []},
+            "systemNote": (
+                f"Claude Code {source_tag}（模型：{model_name} · 權限：{perm_mode} · 思考強度：{effort} · "
+                f"工作目錄：{sess_cwd or '-'}）。此處即時解析對話紀錄與最近一輪 Token 用量，0 額外額度消耗。"
+            ),
+        },
+    }
+
+
 def inspect_session_context(
     session_id: str,
     *,
     cwd: str = "",
     telemetry: Any = None,
     local_llm: Any = None,
+    claude_code: Any = None,
 ) -> dict[str, Any]:
     """Build a zero-quota X-Ray snapshot of the active context window."""
     sid = (session_id or "").strip()
@@ -446,6 +630,9 @@ def inspect_session_context(
 
     if _is_local_sid(sid):
         return _inspect_local_session(sid, local_llm, cwd=cwd)
+
+    if _is_claude_sid(sid):
+        return _inspect_claude_session(sid, claude_code, cwd=cwd)
 
     if not SAFE_SESSION_RE.match(sid):
         return {"ok": False, "error": "無效的對話 ID"}
@@ -749,12 +936,37 @@ def get_context_item_detail(
     step_index: int,
     *,
     local_llm: Any = None,
+    claude_code: Any = None,
     max_chars: int = 120_000,
 ) -> dict[str, Any]:
     """Fetch full untruncated content for a single step_index (0 cloud quota)."""
     sid = (session_id or "").strip()
     if not sid:
         return {"ok": False, "error": "缺少 sessionId"}
+
+    if _is_claude_sid(sid):
+        hist = claude_code.get_history(sid, limit=100) if claude_code and hasattr(claude_code, "get_history") else None
+        if not hist:
+            return {"ok": False, "error": "找不到 Claude Code 對話"}
+        for it in (hist.get("items") or []):
+            if it.get("index") is not None and int(it["index"]) == step_index:
+                c = _redact_secrets(str(it.get("text") or ""))
+                th = _redact_secrets("\n".join(str(x) for x in (it.get("thoughts") or []) if x))
+                tc_str = _format_local_tools_text(list(it.get("tools") or []))
+                return {
+                    "ok": True,
+                    "stepIndex": step_index,
+                    "kind": "user" if it.get("role") == "user" else "assistant",
+                    "createdAt": str(it.get("createdAt") or ""),
+                    "source": "claude_session",
+                    "content": c[:max_chars],
+                    "thinking": th[:max_chars],
+                    "toolCallsText": tc_str[:30000],
+                    "truncated": len(c) > max_chars or len(th) > max_chars or len(tc_str) > 30000,
+                    "chars": len(c) + len(th) + len(tc_str),
+                    "tokens": _est_tokens(c) + int(_est_tokens(th) * 0.45) + _est_tokens(tc_str),
+                }
+        return {"ok": False, "error": "找不到指定 Claude 訊息"}
 
     if _is_local_sid(sid):
         sess = local_llm.get_session(sid) if local_llm and hasattr(local_llm, "get_session") else None

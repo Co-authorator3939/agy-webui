@@ -260,7 +260,9 @@
     }
     const s = state.data.summary;
     if (sub) {
-      const modeTxt = state.data.mode === "local" ? "🏠 本地模型 單聊" : `☁️ ${s.model || "AGY 對話"}`;
+      const modeTxt = state.data.mode === "local"
+        ? "🏠 本地模型 單聊"
+        : (state.data.mode === "claude" ? `✦ ${s.model || "Claude Code"}` : `☁️ ${s.model || "AGY 對話"}`);
       sub.textContent = `${modeTxt} · 0 雲端額度實時解析`;
     }
     const segs = Array.isArray(s.segments) ? s.segments.filter((x) => Number(x.tokens || 0) > 0) : [];
@@ -446,7 +448,11 @@
     const isLocal = data.mode === "local";
     let html = `<div class="ctx-xray-note-box">💡 ${esc(env.systemNote || "")}</div>`;
 
-    html += `<div class="ctx-xray-section-title" style="margin-top:14px">${isLocal ? "📜 本地系統提示詞（System Prompt）" : "📜 全域規則檔（GEMINI.md / 系統提示詞）"}</div>`;
+    const isClaude = data.mode === "claude";
+    const ruleHeading = isLocal
+      ? "📜 本地系統提示詞（System Prompt）"
+      : (isClaude ? "📜 Claude 專案規則檔（CLAUDE.md）" : "📜 全域規則檔（GEMINI.md / 系統提示詞）");
+    html += `<div class="ctx-xray-section-title" style="margin-top:14px">${ruleHeading}</div>`;
     if (gm.found) {
       html += `
         <div class="ctx-xray-meta-line"><span>${esc(gm.path)}</span> · <span>約 ~${fmtTok(gm.tokens)} tok (${Number(gm.chars || 0).toLocaleString()} 字)</span></div>

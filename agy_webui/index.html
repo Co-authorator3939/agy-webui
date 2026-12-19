@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
-<link rel="stylesheet" href="/static/v05.css?v=20261214a" />
+<link rel="stylesheet" href="/static/v05.css?v=20261219b" />
 <link rel="stylesheet" href="/static/v07.css?v=20261208e" />
 </head>
 <body>
@@ -27,6 +27,7 @@
     <div class="row">
       <button id="newSessBtn" class="primary" style="flex:1">＋ 開新對話</button>
       <button id="newLocalSessBtn" class="local-btn" title="開啟本地 OpenAI v1 對話（0 Google 額度）">🏠 本地</button>
+      <button id="workbenchSwitchBtn" class="local-btn wb-switch-btn" title="切換至完整 Claude Code 工作台">✦ Claude</button>
       <button id="refreshSessBtn" title="重整對話清單">↻</button>
     </div>
 
@@ -37,12 +38,12 @@
         <button id="sessGroupToggle" class="sess-mini-btn on" title="依工作區資料夾分組">📁</button>
         <button id="sessArchivedToggle" class="sess-mini-btn" title="顯示已封存對話">📦</button>
       </div>
-      <div id="sessionList" class="sessions"></div>
+      <div id="sessionList" class="sessions"><div class="sess-loading-card" role="status" aria-live="polite"><div class="sess-loading-title"><span class="sess-loading-dot"></span><span>正在掃描本機對話紀錄…</span></div><div class="sess-progress-track"><div class="sess-progress-bar"></div></div></div></div>
       <div id="sessResizer" class="resizer-h" title="上下拖曳調整對話清單高度（雙擊重置）"></div>
     </div>
 
     <div class="sb-dock">
-      <div id="accountCard" class="acct-card acct-compact">
+      <div id="accountCard" class="acct-card acct-compact agy-only-dock">
         <div class="acct-row">
           <span class="acct-ico" title="目前登入帳號">👤</span>
           <span id="acctEmail" class="acct-email">讀取中…</span>
@@ -59,7 +60,7 @@
         </div>
       </div>
 
-      <div id="localProviderField" class="sb-local-compact">
+      <div id="localProviderField" class="sb-local-compact agy-only-dock">
         <div id="localProviderCard" class="local-card">
           <div class="local-card-head">
             <span id="localStatusName" class="acct-email"><span class="local-dot"></span>偵測本地模型中…</span>
@@ -73,7 +74,7 @@
         </div>
       </div>
 
-      <div id="quotaDock" class="quota-dock">
+      <div id="quotaDock" class="quota-dock agy-only-dock">
         <div class="quota-dock-head">
           <span class="quota-dock-title">🔋 額度池 <span style="font-weight:400; opacity:.75">(週/5h)</span></span>
           <div class="quota-dock-acts">
@@ -92,7 +93,7 @@
         </div>
       </div>
 
-      <div id="sbAcpBar" class="sb-acp-bar" title="系統 / ACP 即時狀態（點擊檢視日誌）">
+      <div id="sbAcpBar" class="sb-acp-bar agy-only-dock" title="系統 / ACP 即時狀態（點擊檢視日誌）">
         <span id="acpBarStatusHit" class="sb-acp-status">
           <span id="acpBarDot" class="sb-acp-dot warn"></span>
           <span id="acpBarText">連線中…</span>
@@ -100,6 +101,46 @@
         <div class="sb-acp-actions">
           <button id="openAcpLogBtn" type="button" class="sb-acp-btn" title="開啟系統 / ACP 完整即時日誌">📋 日誌 <span id="acpLogBadge" class="sb-log-badge"></span></button>
           <button id="restartBtn" type="button" class="sb-acp-btn" title="重啟 agy acp 橋接進程">↻</button>
+        </div>
+      </div>
+
+      <div id="claudeCliCard" class="acct-card acct-compact claude-only-dock">
+        <div class="acct-row">
+          <span id="claudeCliDot" class="sb-acp-dot warn" title="Claude CLI 狀態"></span>
+          <span id="claudeCliName" class="acct-email">偵測 Claude CLI 中…</span>
+          <span id="claudeCliVer" class="acct-pill">--</span>
+          <button id="probeClaudeBtn" type="button" class="acct-mini-btn" title="重新偵測本機 Claude Code CLI">↻</button>
+        </div>
+        <div id="claudeCliMeta" class="claude-cli-meta">claude -p --output-format stream-json</div>
+      </div>
+
+      <div id="claudeUsageDock" class="quota-dock claude-only-dock">
+        <div class="quota-dock-head">
+          <span class="quota-dock-title">🔋 Claude 額度池 <span style="font-weight:400; opacity:.75">(週/5h)</span><span id="claudePlanBadge" class="acct-pill" style="display:none;margin-left:5px;font-size:10px;padding:1px 6px;text-transform:uppercase;"></span></span>
+          <div class="quota-dock-acts">
+            <button id="claudeUsageRefreshBtn" type="button" class="qd-btn" title="重新整理 Claude 額度（15 秒冷卻）與對話清單">↻</button>
+          </div>
+        </div>
+        <div id="claudeQuotaCard" class="quota-card" style="margin-bottom:6px;"><span style="font-size:11px; color:var(--muted)">讀取訂閱額度中…</span></div>
+        <div id="claudeUsageGrid" class="claude-usage-grid">
+          <div class="claude-usage-cell"><span class="claude-usage-k">對話數</span><span id="clStatSess" class="claude-usage-v">0</span></div>
+          <div class="claude-usage-cell"><span class="claude-usage-k">估算花費</span><span id="clStatCost" class="claude-usage-v">$0.00</span></div>
+          <div class="claude-usage-cell"><span class="claude-usage-k">輸入 / 快取</span><span id="clStatIn" class="claude-usage-v">0</span></div>
+          <div class="claude-usage-cell"><span class="claude-usage-k">輸出 Tokens</span><span id="clStatOut" class="claude-usage-v">0</span></div>
+        </div>
+        <div class="quota-detail-foot" style="display:block; margin-top:4px;">
+          <button id="claudeUsageJumpAnalyticsBtn" type="button" class="quota-jump-btn">📊 查看數據星象 ↗</button>
+        </div>
+      </div>
+
+      <div id="sbClaudeBar" class="sb-acp-bar claude-only-dock" title="Claude Code CLI 即時狀態（點擊檢視日誌）">
+        <span id="claudeBarStatusHit" class="sb-acp-status">
+          <span id="claudeBarDot" class="sb-acp-dot warn"></span>
+          <span id="claudeBarText">Claude CLI 偵測中…</span>
+        </span>
+        <div class="sb-acp-actions">
+          <button id="openClaudeLogBtn" type="button" class="sb-acp-btn" title="開啟系統即時日誌">📋 日誌</button>
+          <button id="sbClaudeProbeBtn" type="button" class="sb-acp-btn" title="重新偵測 Claude Code CLI">↻</button>
         </div>
       </div>
     </div>
@@ -1594,8 +1635,8 @@
 <script src="/static/starfield.js?v=20261213m13"></script>
 <script src="/static/personas.js?v=20261201b"></script>
 <script src="/static/radar_scheduler_panel.js?v=20261208b"></script>
-<script src="/static/v05_panels.js?v=20261214a"></script>
-<script src="/static/analytics.js?v=20261208a"></script>
+<script src="/static/v05_panels.js?v=20261219b"></script>
+<script src="/static/analytics.js?v=20261219a"></script>
 <script src="/static/file_preview_studio.js?v=20261209a"></script>
 <script src="/static/ops.js"></script>
 <script src="/static/chatrooms.js?v=20261201b"></script>
@@ -1605,7 +1646,7 @@
 <script src="/static/discord_settings.js?v=20261208a"></script>
 <script src="/static/ui_settings.js?v=20261208a"></script>
 <script src="/static/handoff_queue.js?v=20261204a"></script>
-<script src="/static/context_xray.js?v=20261204a"></script>
+<script src="/static/context_xray.js?v=20261219a"></script>
 <script src="/static/ask_question_card.js?v=20261210i"></script>
 <script src="/static/steps_history.js?v=20261204a"></script>
 <script src="/static/turn_stats.js?v=20261204a"></script>
@@ -1627,18 +1668,24 @@ const CSRF_TOKEN = document.querySelector('meta[name="agy-csrf"]')?.content || "
 const LS = {
   ENTER_NEWLINE: "agy_webui_enter_newline",
   LAST_SESSION: "agy_webui_last_session",
+  LAST_CLAUDE_SESSION: "agy_webui_last_claude_session",
   CWD: "agy_webui_cwd",
   SIDEBAR_COLLAPSED: "agy_webui_sidebar_collapsed",
   PREF_PREFIX: "agy_webui_pref_",
 };
 
 const state = {
+  workbenchMode: location.pathname.replace(/\/+$/, "") === "/claude" ? "claude" : "agy",
+  claudeProvider: null,
+  claudeQuota: null,
+  claudeDefaultConfig: [],
   sessionId: null,
   configOptions: [],
   attachments: [],
   activeAiMsg: null,
   activeUserMsg: null,
   attachSeq: 0,
+  switchSeq: 0,
   attachingSessionId: null,
   attachBuffer: [],
   lastSseEventAt: 0,
@@ -1919,6 +1966,213 @@ $("scrollBottomBtn").onclick = () => scrollToBottom(true);
 function isLocalSession(sid) {
   return String(sid || "").startsWith("local_");
 }
+function isClaudeSession(sid) {
+  return String(sid || "").startsWith("claude_");
+}
+function getWorkbenchMode() {
+  return state.workbenchMode === "claude" ? "claude" : "agy";
+}
+function fmtCompactNum(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + "M";
+  if (v >= 1_000) return (v / 1_000).toFixed(1) + "k";
+  return String(Math.round(v));
+}
+function renderClaudeCliStatus(info) {
+  if (info && typeof info === "object") state.claudeProvider = info;
+  const p = state.claudeProvider || {};
+  const ok = Boolean(p.available);
+  const busyCnt = Number(state.pool?.claudeBusyCount || 0);
+  const ver = p.version ? String(p.version).replace(/\s*\(Claude Code\)\s*/i, "").trim() : "";
+  const dot = $("claudeCliDot");
+  if (dot) dot.className = "sb-acp-dot " + (ok ? "ok" : "warn");
+  const nameEl = $("claudeCliName");
+  if (nameEl) nameEl.textContent = ok ? "Claude Code CLI" : "未偵測到 Claude CLI";
+  const verEl = $("claudeCliVer");
+  if (verEl) verEl.textContent = ok ? (ver ? "v" + ver.replace(/^v/i, "") : "就緒") : "離線";
+  const metaEl = $("claudeCliMeta");
+  if (metaEl) metaEl.textContent = ok ? (p.binary || "claude") : (p.error || "請先安裝 @anthropic-ai/claude-code 並登入");
+
+  const barDot = $("claudeBarDot");
+  const barTxt = $("claudeBarText");
+  if (barDot) barDot.className = "sb-acp-dot " + (ok ? (busyCnt > 0 ? "busy" : "ok") : "warn");
+  if (barTxt) {
+    if (!ok) barTxt.textContent = "Claude CLI 未偵測";
+    else if (busyCnt > 0) barTxt.textContent = `Claude 執行中 (${busyCnt})`;
+    else barTxt.textContent = "Claude CLI 就緒";
+  }
+}
+function renderClaudeUsageDock(summary) {
+  const s = summary || {};
+  const setTxt = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+  setTxt("clStatSess", String(Number(s.sessionCount || 0)));
+  const cost = Number(s.totalCostUsd || 0);
+  setTxt("clStatCost", cost > 0 ? `$${cost.toFixed(cost < 0.01 ? 4 : 2)}` : "$0.00");
+  const inTok = Number(s.totalInputTokens || 0);
+  const cacheTok = Number(s.totalCacheReadTokens || 0);
+  setTxt("clStatIn", cacheTok > 0 ? `${fmtCompactNum(inTok)} / ${fmtCompactNum(cacheTok)}` : fmtCompactNum(inTok));
+  setTxt("clStatOut", fmtCompactNum(s.totalOutputTokens || 0));
+}
+function formatClaudeResetCountdown(isoStr) {
+  if (!isoStr) return "--";
+  const t = Date.parse(isoStr);
+  if (!Number.isFinite(t)) return "--";
+  const diffSec = Math.max(0, Math.floor((t - Date.now()) / 1000));
+  if (diffSec <= 0) return "即將重置";
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+function renderClaudeQuota(q) {
+  if (q && typeof q === "object") state.claudeQuota = q;
+  const data = state.claudeQuota;
+  const box = $("claudeQuotaCard");
+  const badge = $("claudePlanBadge");
+  if (!box) return;
+  if (badge) {
+    const sub = String(data?.subscriptionType || "").trim();
+    if (sub) {
+      badge.textContent = sub;
+      badge.style.display = "inline-block";
+    } else {
+      badge.style.display = "none";
+    }
+  }
+  if (!data || data.loading) {
+    box.innerHTML = `<span style="font-size:11px; color:var(--muted)">讀取訂閱額度中…</span>`;
+    return;
+  }
+  const buckets = Array.isArray(data.buckets) ? data.buckets : [];
+  if (!buckets.length) {
+    if (!data.isSubscription) {
+      box.innerHTML = `<span style="font-size:11px; color:var(--muted)">API Key 模式（無訂閱週/5h 額度）</span>`;
+    } else if (data.error) {
+      box.innerHTML = `<span style="font-size:11px; color:#fbbf24" title="${escapeHtml(data.error)}">${escapeHtml(data.error)}</span>`;
+    } else {
+      box.innerHTML = `<span style="font-size:11px; color:var(--muted)">尚無訂閱額度資料</span>`;
+    }
+    return;
+  }
+  let html = "";
+  for (const b of buckets) {
+    const rem = typeof b.remainingPct === "number" ? b.remainingPct : 0;
+    const used = typeof b.usedPct === "number" ? b.usedPct : Math.max(0, 100 - rem);
+    const cls = rem < 20 ? "low" : rem < 50 ? "mid" : "";
+    const cd = formatClaudeResetCountdown(b.resetTime);
+    const tip = `${b.description || b.label} · 已用 ${used.toFixed(1)}% / 剩餘 ${rem.toFixed(1)}%${b.resetTime ? " · 重置: " + b.resetTime : ""}`;
+    html += `
+      <div class="quota-row" title="${escapeHtml(tip)}">
+        <div class="quota-meta"><span>${escapeHtml(b.label || b.window || "")}</span><span><strong>${rem.toFixed(1)}%</strong> · ${escapeHtml(cd)}</span></div>
+        <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.max(0, Math.min(100, rem))}%"></div></div>
+      </div>`;
+  }
+  if (data.stale && data.error) {
+    html += `<div style="font-size:10px; color:#fbbf24; margin-top:3px;">${escapeHtml(data.error)}</div>`;
+  }
+  box.innerHTML = html;
+}
+async function refreshClaudeQuota(force = false) {
+  try {
+    const q = await api(force ? "/api/claude/quota?force=1" : "/api/claude/quota");
+    renderClaudeQuota(q);
+    return q;
+  } catch (e) {
+    log("[claude-quota] " + e.message);
+    return null;
+  }
+}
+async function refreshClaudeStatus(force = false) {
+  try {
+    const info = await api(force ? "/api/claude/status?probe=1" : "/api/claude/status");
+    renderClaudeCliStatus(info);
+    return info;
+  } catch (e) {
+    log("[claude-status] " + e.message);
+    return null;
+  }
+}
+function applyWorkbenchChrome(mode) {
+  const isCl = mode === "claude";
+  state.workbenchMode = isCl ? "claude" : "agy";
+  document.body.classList.toggle("workbench-claude", isCl);
+  document.title = isCl ? "Claude 工作台 · AGY WebUI" : "AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台";
+  const brand = $("brandTitleText");
+  if (brand) brand.textContent = isCl ? "✦ Claude 工作台" : "⚡ AGY 工作台";
+  const swBtn = $("workbenchSwitchBtn");
+  if (swBtn) {
+    swBtn.textContent = isCl ? "⚡ AGY" : "✦ Claude";
+    swBtn.title = isCl ? "切換回 AGY 工作台" : "切換至完整 Claude Code 工作台";
+  }
+  const newBtn = $("newSessBtn");
+  if (newBtn) {
+    newBtn.title = isCl ? "開啟新的 Claude Code 對話" : "開啟新的 AGY 對話";
+  }
+  if (isCl) {
+    renderClaudeCliStatus(state.claudeProvider);
+    if (state.claudeQuota) renderClaudeQuota(state.claudeQuota);
+  }
+}
+async function switchWorkbench(mode, opts = {}) {
+  const target = mode === "claude" ? "claude" : "agy";
+  const mySwitchSeq = ++state.switchSeq;
+  state.attachSeq += 1;
+  state.attachingSessionId = null;
+  state.attachBuffer = [];
+  if (state.sessionId) {
+    localStorage.setItem(isClaudeSession(state.sessionId) ? LS.LAST_CLAUDE_SESSION : LS.LAST_SESSION, state.sessionId);
+  }
+  applyWorkbenchChrome(target);
+  if (!opts.skipHistory) {
+    const targetPath = target === "claude" ? "/claude" : "/";
+    if (location.pathname !== targetPath) {
+      try { history.pushState({ workbench: target }, "", targetPath); } catch {}
+    }
+  }
+  if (window.ChatroomsUI?.closeRoomView) window.ChatroomsUI.closeRoomView();
+  clearReplyTarget();
+  if (window.V05?.switchView) window.V05.switchView("chat");
+  state.sessionId = null;
+  state.activeAiMsg = null;
+  state.activeUserMsg = null;
+  state.peekOnly = false;
+  $("busyPeekBanner")?.classList.remove("show");
+  if ($("chat")) $("chat").innerHTML = "";
+  setBusy(false);
+
+  if (target === "claude") {
+    refreshClaudeStatus(false);
+    refreshClaudeQuota(false);
+  } else if (!state.quotaData) {
+    refreshQuota(false);
+  }
+  const list = await loadSessions().catch(() => []);
+  if (mySwitchSeq !== state.switchSeq || getWorkbenchMode() !== target) return list;
+  if (opts.skipAutoAttach) return list;
+
+  const savedKey = target === "claude" ? LS.LAST_CLAUDE_SESSION : LS.LAST_SESSION;
+  const savedSid = localStorage.getItem(savedKey);
+  const validSaved = savedSid && (
+    target === "claude"
+      ? (isClaudeSession(savedSid) && list.some((s) => s.sessionId === savedSid))
+      : (!isClaudeSession(savedSid) && (isLocalSession(savedSid) || list.some((s) => s.sessionId === savedSid)))
+  );
+  if (validSaved) {
+    await attachSession(savedSid).catch((e) => log("[switch] " + e.message));
+  } else if (target === "claude" && list.length) {
+    await attachSession(list[0].sessionId).catch((e) => log("[switch] " + e.message));
+  } else {
+    $("sessInfo").textContent = target === "claude"
+      ? "✦ Claude 工作台 · 點左側「＋ 開新對話」開始"
+      : "尚未選擇對話";
+    if (target === "claude" && Array.isArray(state.claudeDefaultConfig) && state.claudeDefaultConfig.length) {
+      renderConfigOptions(state.claudeDefaultConfig);
+    }
+  }
+  return list;
+}
 
 function setBusy(v) {
   const wasBusy = state.busy;
@@ -1958,18 +2212,19 @@ function setBusy(v) {
     state.activity._detailRenderSig = "";
   }
   const localMode = isLocalSession(state.sessionId);
+  const claudeMode = isClaudeSession(state.sessionId);
   $("sendBtn").textContent = v ? "📥 排隊送出" : "送出";
   $("sendBtn").disabled = false;
-  $("interruptBtn").style.display = v && !localMode ? "block" : "none";
+  $("interruptBtn").style.display = v && !localMode && !claudeMode ? "block" : "none";
   $("stopBtn").style.display = v ? "block" : "none";
-  $("compactBtn").disabled = v || !state.sessionId;
+  $("compactBtn").disabled = v || !state.sessionId || claudeMode;
   renderCompactPopover(state.lastContext);
   updateScrollBottomBtn();
   if (typeof syncAskQuestionHistoryStates === "function") syncAskQuestionHistoryStates();
-  $("statusBadge").textContent = v ? (localMode ? "🏠 本地生成中…" : "思考執行中…") : "待命中";
+  $("statusBadge").textContent = v ? (localMode ? "🏠 本地生成中…" : (claudeMode ? "✦ Claude 執行中…" : "思考執行中…")) : "待命中";
   $("statusBadge").className = v ? "badge busy" : "badge";
   renderActivityBar();
-  if (!v && wasBusy && state.lastContext && !state.lastContext.isLocal && !state.lastContext.compactedPending) {
+  if (!v && wasBusy && state.lastContext && !state.lastContext.isLocal && !state.lastContext.isClaude && !state.lastContext.compactedPending) {
     // Anchor idle countdown strictly to the exact moment the turn + all tools went completely idle
     state.lastContext.lastTurnEndTs = Date.now() / 1000;
   }
@@ -3313,7 +3568,7 @@ function renderQueueBar() {
     chip.className = "queue-chip" + (item.mode === "interrupt" ? " interrupt" : "");
     const isGlobal = item.mode === "global_wait";
     const tag = item.mode === "interrupt" ? "⚡ 優先插話" : isGlobal ? "⏳ 全站排隊（等併發空位）" : "📥 排隊中";
-    const canPromote = item.mode !== "interrupt" && !isGlobal && !isLocalSession(state.sessionId);
+    const canPromote = item.mode !== "interrupt" && !isGlobal && !isLocalSession(state.sessionId) && !isClaudeSession(state.sessionId);
     chip.innerHTML = `
       <span class="queue-text"><strong>${tag}</strong>：${escapeHtml(item.preview || "")}</span>
       <div class="queue-btns">
@@ -3516,6 +3771,34 @@ window.dispatchTaskTo4N = async function dispatchTaskTo4N(promptText, preferredM
   await sendPrompt("queue", txt);
 };
 
+async function newClaudeSession() {
+  if (window.ChatroomsUI?.closeRoomView) window.ChatroomsUI.closeRoomView();
+  clearReplyTarget();
+  if (window.V05?.switchView) window.V05.switchView("chat");
+  const cwd = $("cwdInput")?.value?.trim() || "";
+  $("chat").innerHTML = "";
+  state.activeAiMsg = null;
+  state.activeUserMsg = null;
+  state.peekOnly = false;
+  $("busyPeekBanner")?.classList.remove("show");
+  if (getWorkbenchMode() !== "claude") {
+    applyWorkbenchChrome("claude");
+    if (location.pathname !== "/claude") {
+      try { history.pushState({ workbench: "claude" }, "", "/claude"); } catch {}
+    }
+  }
+  const data = await api("/api/claude/session/new", { cwd });
+  state.sessionId = data.sessionId;
+  localStorage.setItem(LS.LAST_CLAUDE_SESSION, state.sessionId);
+  if (data.pool) applyPoolStatus(data.pool);
+  $("sessInfo").textContent = `✦ Claude Code 對話 · ${data.session?.model || "default"}`;
+  renderConfigOptions(data.configOptions || []);
+  setBusy(false);
+  refreshContext();
+  await loadSessions().catch(() => {});
+  $("input")?.focus();
+}
+
 async function newLocalSession() {
   if (window.ChatroomsUI?.closeRoomView) window.ChatroomsUI.closeRoomView();
   clearReplyTarget();
@@ -3582,6 +3865,7 @@ function renderPoolPopover() {
     : (Array.isArray(p.bgJobs) ? p.bgJobs.map((lbl, i) => ({ id: `bg_${i}`, label: lbl, elapsedSec: 0 })) : []);
   const subRuns = Array.isArray(p.subagentRuns) ? p.subagentRuns : [];
   const localRuns = Array.isArray(p.localRuns) ? p.localRuns : [];
+  const claudeRuns = Array.isArray(p.claudeRuns) ? p.claudeRuns : [];
   const sysJobs = Array.isArray(p.systemJobs) ? p.systemJobs : [];
   const bgQueued = Array.isArray(p.bgQueuedJobs) ? p.bgQueuedJobs : [];
   const gQueued = Number(p.globalQueuedCount || 0);
@@ -3649,6 +3933,19 @@ function renderPoolPopover() {
       `<div class="pool-sec-group">` +
       `<div class="pool-sec-hd"><span>🏠 本地模型（不佔雲端）</span><span class="pool-sec-cnt">${localRuns.length || Number(p.localBusyCount || 0)}</span></div>` +
       lRows.join("") +
+      `</div>`
+    );
+  }
+
+  // 4.5) Claude Code CLI runs
+  if (claudeRuns.length || Number(p.claudeBusyCount || 0) > 0) {
+    const cRows = claudeRuns.length
+      ? claudeRuns.map((c) => `<div class="pool-row"><span class="pool-dot is-amber"></span><span class="pool-row-main">${esc(c.label || "Claude Code")}</span><span class="pool-tag is-claude">CLI</span><span class="pool-sec">${fmtPoolElapsed(c.elapsedSec)}</span></div>`)
+      : [`<div class="pool-row"><span class="pool-dot is-amber"></span><span class="pool-row-main">✦ Claude Code 執行中（${Number(p.claudeBusyCount || 0)} 項）</span><span class="pool-tag is-claude">CLI</span></div>`];
+    sections.push(
+      `<div class="pool-sec-group">` +
+      `<div class="pool-sec-hd"><span>✦ Claude Code CLI</span><span class="pool-sec-cnt">${claudeRuns.length || Number(p.claudeBusyCount || 0)}</span></div>` +
+      cRows.join("") +
       `</div>`
     );
   }
@@ -3745,6 +4042,7 @@ function applyPoolStatus(pool) {
   if (window.V05 && window.V05.syncBusyBadges) {
     window.V05.syncBusyBadges();
   }
+  renderClaudeCliStatus();
 }
 window.applyPoolStatus = applyPoolStatus;
 
@@ -3760,7 +4058,7 @@ async function attachSession(sessionId, opts = {}) {
   state.activeAiMsg = null;
   state.activeUserMsg = null;
   state.sessionId = sessionId;
-  localStorage.setItem(LS.LAST_SESSION, sessionId);
+  localStorage.setItem(isClaudeSession(sessionId) ? LS.LAST_CLAUDE_SESSION : LS.LAST_SESSION, sessionId);
   state.sessionStepsHistory.delete(sessionId);
   renderLiveSteps(sessionId);
   renderStepsHistoryUI(sessionId);
@@ -3785,7 +4083,7 @@ async function attachSession(sessionId, opts = {}) {
   if (mySeq !== state.attachSeq) return;
   $("chat").innerHTML = "";
   state.sessionId = data.sessionId || sessionId;
-  localStorage.setItem(LS.LAST_SESSION, state.sessionId);
+  localStorage.setItem(isClaudeSession(state.sessionId) ? LS.LAST_CLAUDE_SESSION : LS.LAST_SESSION, state.sessionId);
   if (data.pool) applyPoolStatus(data.pool);
 
   const peekBanner = $("busyPeekBanner");
@@ -3805,6 +4103,9 @@ async function attachSession(sessionId, opts = {}) {
     if (data.isLocal || isLocalSession(state.sessionId)) {
       const stTxt = data.reattachedRunning ? "本地生成中" : "0 Google 額度";
       $("sessInfo").textContent = `🏠 本地模型 對話 (${stTxt})`;
+    } else if (data.isClaude || isClaudeSession(state.sessionId)) {
+      const stTxt = data.reattachedRunning ? "執行中" : "CLI";
+      $("sessInfo").textContent = `✦ Claude Code 對話 (${stTxt})`;
     } else {
       const statusLabel = data.reattachedRunning
         ? `併發執行中 · 通道 #${data.workerId || 1}`
@@ -3997,7 +4298,7 @@ async function attachSession(sessionId, opts = {}) {
       handleSseMessage(evMsg);
     }
   }
-  $("compactBtn").disabled = state.busy || state.peekOnly || !state.sessionId;
+  $("compactBtn").disabled = state.busy || state.peekOnly || !state.sessionId || isClaudeSession(state.sessionId);
   scrollToBottom(true);
   // v0.7: Backend /api/session/load restores per-session model/thought/mode automatically;
   // do NOT overwrite with global localStorage prefs!
@@ -4060,7 +4361,7 @@ async function sendPrompt(mode = "queue", overrideText = null) {
   if (!text.trim() && imgs.length === 0) return;
   $("emojiPopover")?.classList.remove("show");
   if (!isOverride && window._learnMyEmojis) window._learnMyEmojis(text);
-  if (!state.sessionId) await newSession();
+  if (!state.sessionId) { if (getWorkbenchMode() === "claude") await newClaudeSession(); else await newSession(); }
 
   if (!isOverride) {
     clearRichEditor();
@@ -4098,6 +4399,8 @@ async function sendPrompt(mode = "queue", overrideText = null) {
       scrollToBottom(true);
       if (isLocalSession(state.sessionId)) {
         $("sessInfo").textContent = "🏠 本地模型 對話 (本地生成中)";
+      } else if (isClaudeSession(state.sessionId)) {
+        $("sessInfo").textContent = "✦ Claude Code 對話 (執行中)";
       }
       setBusy(true);
     } else if (res.queue) {
@@ -4116,12 +4419,38 @@ $("sendBtn").onclick = () => sendPrompt("queue");
 $("interruptBtn").onclick = () => sendPrompt("interrupt");
 $("compactBtn").onclick = () => {
   closeTopbarPopovers();
-  if (!state.sessionId || state.busy) return;
+  if (!state.sessionId || state.busy || isClaudeSession(state.sessionId)) return;
   sendPrompt("queue", "/compact");
 };
 $("stopBtn").onclick = () => api("/api/cancel", { sessionId: state.sessionId }).catch(() => {});
-$("newSessBtn").onclick = () => newSession().catch((e) => log("開新對話失敗: " + e.message));
-$("newLocalSessBtn").onclick = () => newLocalSession().catch((e) => log("開啟本地對話失敗: " + e.message));
+$("newSessBtn").onclick = () => (
+  getWorkbenchMode() === "claude"
+    ? newClaudeSession().catch((e) => log("開啟 Claude Code 對話失敗: " + e.message))
+    : newSession().catch((e) => log("開新對話失敗: " + e.message))
+);
+$("newLocalSessBtn").onclick = async () => {
+  try {
+    if (getWorkbenchMode() === "claude") {
+      await switchWorkbench("agy", { skipAutoAttach: true });
+    }
+    await newLocalSession();
+  } catch (e) {
+    log("開啟本地對話失敗: " + e.message);
+  }
+};
+$("workbenchSwitchBtn").onclick = () => switchWorkbench(getWorkbenchMode() === "claude" ? "agy" : "claude").catch((e) => log("切換工作台失敗: " + e.message));
+$("probeClaudeBtn")?.addEventListener("click", () => refreshClaudeStatus(true));
+$("sbClaudeProbeBtn")?.addEventListener("click", () => refreshClaudeStatus(true));
+$("openClaudeLogBtn")?.addEventListener("click", () => $("openAcpLogBtn")?.click());
+$("claudeBarStatusHit")?.addEventListener("click", () => $("openAcpLogBtn")?.click());
+$("claudeUsageRefreshBtn")?.addEventListener("click", () => { refreshClaudeStatus(true); refreshClaudeQuota(true); loadSessions().catch(() => {}); });
+$("claudeUsageJumpAnalyticsBtn")?.addEventListener("click", () => window.V05?.switchView?.("analytics"));
+window.addEventListener("popstate", () => {
+  const nextMode = location.pathname.replace(/\/+$/, "") === "/claude" ? "claude" : "agy";
+  if (nextMode !== getWorkbenchMode()) {
+    switchWorkbench(nextMode, { skipHistory: true }).catch((e) => log("[popstate] " + e.message));
+  }
+});
 $("refreshSessBtn").onclick = () => loadSessions().catch((e) => log("讀取清單失敗: " + e.message));
 $("refreshQuotaBtn").onclick = () => refreshQuota(true);
 $("switchAcctBtn").onclick = () => startAuthSwitch("oauth-personal", false);
@@ -4390,13 +4719,16 @@ function handleUpdateContent(msgEl, content) {
 
 function applyStatusSnapshot(st, isReconnect = false) {
   if (!st) return;
-  if (st.configOptions?.length) renderConfigOptions(st.configOptions);
+  if (st.claudeDefaultConfig) state.claudeDefaultConfig = st.claudeDefaultConfig;
+  if (st.claudeProvider) renderClaudeCliStatus(st.claudeProvider);
+  if (st.claudeQuota) renderClaudeQuota(st.claudeQuota);
+  if (getWorkbenchMode() !== "claude" && st.configOptions?.length) renderConfigOptions(st.configOptions);
   if (st.pool) applyPoolStatus(st.pool);
   state.permQueue = Array.isArray(st.pendingPermissions) ? st.pendingPermissions : [];
   renderPermissionQueue();
   state.interjectQueue = Array.isArray(st.queue) ? st.queue : [];
   renderQueueBar();
-  const curBusy = state.sessionId ? state.busySessions.has(state.sessionId) : Boolean(st.promptBusy);
+  const curBusy = state.sessionId ? state.busySessions.has(state.sessionId) : (getWorkbenchMode() === "claude" ? false : Boolean(st.promptBusy));
   setBusy(curBusy);
   state.bridgeConnected = Boolean(st.ok);
   if (!st.ok) $("statusBadge").textContent = "離線";
@@ -4487,9 +4819,13 @@ function handleSseMessage(msg) {
       return;
     }
   }
+  if (msg.type === "claude_quota_update") {
+    renderClaudeQuota(msg.payload);
+    return;
+  }
   if (msg.type === "session_update") {
     const evSid = msg.payload?.sessionId;
-    if (evSid && state.sessionId && evSid !== state.sessionId) return;
+    if (evSid && evSid !== state.sessionId) return;
     state.lastSseEventAt = Date.now();
     const upd = msg.payload?.update || {};
     const kind = upd.sessionUpdate;
@@ -4696,7 +5032,7 @@ function handleSseMessage(msg) {
     }
   } else if (msg.type === "prompt_done") {
     const doneSid = msg.payload?.sessionId;
-    if (doneSid && state.sessionId && doneSid !== state.sessionId) {
+    if (doneSid && doneSid !== state.sessionId) {
       if (msg.payload?.turnStats && Number(msg.payload.turnStats.totalMs || 0) >= 100) {
         saveTurnStatsEntry(doneSid, msg.payload.turnStats);
         try {
@@ -4740,6 +5076,9 @@ function handleSseMessage(msg) {
         }
       }
       loadSessions().catch(() => {});
+    } else if (msg.payload?.isClaude) {
+      $("sessInfo").textContent = "✦ Claude Code 對話 (CLI)";
+      loadSessions().catch(() => {});
     }
     if (state.activeAiMsg && typeof state.activeAiMsg.finalizeThought === "function") {
       state.activeAiMsg.finalizeThought();
@@ -4779,7 +5118,7 @@ function handleSseMessage(msg) {
     state.activeUserMsg = null;
   } else if (msg.type === "prompt_error") {
     const errSid = msg.payload?.sessionId;
-    if (errSid && state.sessionId && errSid !== state.sessionId) {
+    if (errSid && errSid !== state.sessionId) {
       finalizeBackgroundTurnStats(errSid);
       log(`[併發錯誤] 背景對話 ${errSid.slice(0, 8)}…：${msg.payload?.error}`);
       return;
@@ -4787,6 +5126,8 @@ function handleSseMessage(msg) {
     state.lastSseEventAt = Date.now();
     if (msg.payload?.isLocal) {
       $("sessInfo").textContent = "🏠 本地模型 對話 (0 Google 額度)";
+    } else if (msg.payload?.isClaude) {
+      $("sessInfo").textContent = "✦ Claude Code 對話 (CLI)";
     }
     if (state.activeAiMsg && typeof state.activeAiMsg.finalizeThought === "function") {
       state.activeAiMsg.finalizeThought();
@@ -4969,6 +5310,7 @@ window.flashCopyBtn = flashCopyBtn;
 window.attachSession = attachSession;
 window.newWorkSession = newSession;
 window.newLocalSession = newLocalSession;
+window.newClaudeSession = newClaudeSession;
 window.renderConfigOptions = renderConfigOptions;
 window.setChatAutoFollow = setChatAutoFollow;
 window.formatLocalTime = formatLocalTime;
@@ -4976,6 +5318,11 @@ window.formatFullDateTime = formatFullDateTime;
 window.sendPrompt = sendPrompt;
 window.openLightbox = openLightbox;
 window.isLocalSession = isLocalSession;
+window.isClaudeSession = isClaudeSession;
+window.getWorkbenchMode = getWorkbenchMode;
+window.switchWorkbench = switchWorkbench;
+window.renderClaudeCliStatus = renderClaudeCliStatus;
+window.renderClaudeUsageDock = renderClaudeUsageDock;
 window.setPoolPopoverOpen = setPoolPopoverOpen;
 window.extractToolOutputText = extractToolOutputText;
 window.updateScrollBottomBtn = updateScrollBottomBtn;
@@ -5018,11 +5365,31 @@ window.markActiveToolAutoApproved = (p) => {
   applyStatusSnapshot(st, false);
   connectEvents();
 
-  refreshQuota(false);
+  applyWorkbenchChrome(state.workbenchMode);
+  if (state.workbenchMode === "claude") {
+    refreshClaudeStatus(false);
+  } else {
+    refreshQuota(false);
+  }
   const list = await loadSessions().catch(() => []);
-  const targetSess = st.currentSessionId || localStorage.getItem(LS.LAST_SESSION);
-  if (targetSess && (isLocalSession(targetSess) || list.some((s) => s.sessionId === targetSess))) {
-    await attachSession(targetSess).catch((e) => log("[load] " + e.message));
+  if (state.workbenchMode === "claude") {
+    const savedCl = localStorage.getItem(LS.LAST_CLAUDE_SESSION);
+    if (savedCl && isClaudeSession(savedCl) && list.some((s) => s.sessionId === savedCl)) {
+      await attachSession(savedCl).catch((e) => log("[load] " + e.message));
+    } else if (list.length) {
+      await attachSession(list[0].sessionId).catch((e) => log("[load] " + e.message));
+    } else {
+      $("sessInfo").textContent = "✦ Claude 工作台 · 點左側「＋ 開新對話」開始";
+      if (Array.isArray(state.claudeDefaultConfig) && state.claudeDefaultConfig.length) {
+        renderConfigOptions(state.claudeDefaultConfig);
+      }
+    }
+  } else {
+    const rawTarget = st.currentSessionId || localStorage.getItem(LS.LAST_SESSION);
+    const targetSess = rawTarget && !isClaudeSession(rawTarget) ? rawTarget : localStorage.getItem(LS.LAST_SESSION);
+    if (targetSess && !isClaudeSession(targetSess) && (isLocalSession(targetSess) || list.some((s) => s.sessionId === targetSess))) {
+      await attachSession(targetSess).catch((e) => log("[load] " + e.message));
+    }
   }
 })();
 const _EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`;

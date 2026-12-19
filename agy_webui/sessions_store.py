@@ -173,7 +173,7 @@ class SessionsStore:
             s = str(sid or "").strip()[:260]
             if not s or s in seen:
                 continue
-            if sec == "__sections__" or id_rx.match(s):
+            if sec in ("__sections__", "__claude_sections__") or id_rx.match(s):
                 seen.add(s)
                 clean_order.append(s)
         with self._lock:
@@ -186,6 +186,10 @@ class SessionsStore:
                 self._meta["pinned"] = arr
             self._save_meta_locked()
         return {"ok": True, "section": sec, "order": clean_order}
+
+    def get_section_order(self, key: str = "__sections__") -> list[str]:
+        with self._lock:
+            return list((self._meta.get("customOrder") or {}).get(key) or [])
 
     def get_session_prefs(self, session_id: str) -> dict[str, str]:
         if not SAFE_SESSION_RE.match(session_id or ""):

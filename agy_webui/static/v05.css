@@ -1027,3 +1027,170 @@ body.mod-off-chatrooms.mod-off-personas .memory-layout.side-collapsed .sf-hud-to
   gap: 4px;
 }
 .diary-reflection-title { font-weight: 700; color: #d8b4fe; }
+
+/* =========================================================
+ * Claude Code Dedicated Workbench Theme & Dock Visibility
+ * ========================================================= */
+.claude-only-dock { display: none !important; }
+body.workbench-claude .agy-only-dock { display: none !important; }
+body.workbench-claude .claude-only-dock { display: flex !important; }
+
+.wb-switch-btn {
+  border-color: rgba(217, 119, 87, 0.45) !important;
+  color: #fdba74 !important;
+  background: rgba(217, 119, 87, 0.12) !important;
+}
+.wb-switch-btn:hover {
+  background: rgba(217, 119, 87, 0.22) !important;
+}
+body.workbench-claude .wb-switch-btn {
+  border-color: rgba(88, 166, 255, 0.5) !important;
+  color: #93c5fd !important;
+  background: rgba(88, 166, 255, 0.14) !important;
+}
+body.workbench-claude .wb-switch-btn:hover {
+  background: rgba(88, 166, 255, 0.24) !important;
+}
+body.workbench-claude {
+  --accent: #d97757;
+}
+body.workbench-claude .brand #brandTitleText {
+  color: #fdba74;
+}
+body.workbench-claude .sidebar {
+  border-right-color: rgba(217, 119, 87, 0.28);
+}
+body.workbench-claude .sess-row.active {
+  border-color: rgba(217, 119, 87, 0.55);
+  background: rgba(217, 119, 87, 0.13);
+}
+body.workbench-claude .view-tab.active {
+  border-color: rgba(217, 119, 87, 0.55);
+  color: #fdba74;
+}
+.claude-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 2px 4px;
+}
+.claude-usage-cell {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 7px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.claude-usage-k {
+  font-size: 10px;
+  color: var(--muted);
+}
+.claude-usage-v {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.claude-cli-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pool-dot.is-amber {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.6);
+}
+.pool-tag.is-claude {
+  color: #fdba74;
+  background: rgba(217, 119, 87, 0.16);
+  border-color: rgba(217, 119, 87, 0.35);
+}
+
+/* Session list scanning progress bar & initial loading state */
+.sess-loading-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 12px;
+  margin: 4px 2px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.35);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.sess-loading-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-weight: 500;
+}
+.sess-loading-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #38bdf8);
+  flex: none;
+  animation: sessPulse 1.1s ease-in-out infinite;
+}
+body.workbench-claude .sess-loading-dot {
+  background: #d97757;
+}
+.sess-progress-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.sess-progress-bar {
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent, #38bdf8), transparent);
+  animation: sessProgressSlide 1.25s ease-in-out infinite;
+}
+body.workbench-claude .sess-progress-bar {
+  background: linear-gradient(90deg, transparent, #d97757, transparent);
+}
+.sess-scan-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  width: 100%;
+  height: 2px;
+  margin-bottom: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+.sess-scan-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--accent, #38bdf8), transparent);
+  animation: sessProgressSlide 1.1s ease-in-out infinite;
+}
+body.workbench-claude .sess-scan-bar::after {
+  background: linear-gradient(90deg, transparent, #d97757, transparent);
+}
+@keyframes sessProgressSlide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+@keyframes sessPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}

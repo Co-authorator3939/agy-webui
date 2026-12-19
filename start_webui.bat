@@ -6,6 +6,28 @@ if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 set "WEBUI_SCRIPT=%ROOT_DIR%\agy_webui\server.py"
 if not defined AGY_WEBUI_PORT set "AGY_WEBUI_PORT=8765"
 
+set "DO_RESTART=0"
+set "EXTRA_ARGS="
+:parse_args
+if "%~1"=="" goto args_done
+if /I "%~1"=="--restart" (
+    set "DO_RESTART=1"
+    shift
+    goto parse_args
+)
+if /I "%~1"=="--port" (
+    if not "%~2"=="" (
+        set "AGY_WEBUI_PORT=%~2"
+        shift
+        shift
+        goto parse_args
+    )
+)
+set "EXTRA_ARGS=%EXTRA_ARGS% %1"
+shift
+goto parse_args
+:args_done
+
 title AGY WebUI (127.0.0.1:%AGY_WEBUI_PORT%)
 cd /d "%ROOT_DIR%"
 
@@ -28,6 +50,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if "%DO_RESTART%"=="1" (
+    echo [INFO] --restart: checking for existing AGY WebUI on port %AGY_WEBUI_PORT%...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = 0; if (-not [int]::TryParse($env:AGY_WEBUI_PORT, [ref]$p)) { exit 0 }; $pids = @(Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $pids) { $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id) -ErrorAction SilentlyContinue; $cmd = if ($proc) { [string]$proc.CommandLine } else { '' }; if ($cmd -match 'agy_webui' -and $cmd -match 'server\.py') { Write-Host ('[INFO] Stopping existing AGY WebUI (PID ' + $id + ')...'); & taskkill /F /T /PID $id | Out-Null } else { Write-Host ('[WARN] Port ' + $p + ' is used by non-AGY process (PID ' + $id + '); skipping.') } }; for ($i = 0; $i -lt 15; $i++) { if (-not (Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 200 }"
+)
+
 echo ========================================================================
 echo  AGY WebUI - Antigravity CLI Local Workbench
 echo  URL     : http://127.0.0.1:%AGY_WEBUI_PORT%/
@@ -39,5 +66,5 @@ if defined PYTHONPATH (
 ) else (
     set "PYTHONPATH=%ROOT_DIR%"
 )
-%PY_CMD% "%WEBUI_SCRIPT%" --cwd "%ROOT_DIR%" --port %AGY_WEBUI_PORT% %*
+%PY_CMD% "%WEBUI_SCRIPT%" --cwd "%ROOT_DIR%" --port %AGY_WEBUI_PORT%%EXTRA_ARGS%
 pause
