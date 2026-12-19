@@ -2015,8 +2015,13 @@ details.act-recent-box > summary:hover { color: #e2e8f0; }
 .qa-explain-popover.is-resizing { user-select: none; border-color: #5eead4; }
 .qae-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: rgba(20, 184, 166, 0.12); border-bottom: 1px solid rgba(45, 212, 191, 0.22); cursor: grab; user-select: none; flex-shrink: 0; }
 .qae-head:active { cursor: grabbing; }
-.qae-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #f0fdfa; }
-.qae-zero-tag { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; font-weight: 600; }
+.qae-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #f0fdfa; min-width: 0; }
+.qae-head-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.qae-engine-sel { font-size: 11px; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(45, 212, 191, 0.38); background: rgba(15, 23, 42, 0.85); color: #e2e8f0; cursor: pointer; outline: none; }
+.qae-engine-sel:focus { border-color: #5eead4; }
+.qae-zero-tag { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; font-weight: 600; white-space: nowrap; }
+.qae-zero-tag.cloud { background: rgba(139, 92, 246, 0.24); border-color: rgba(167, 139, 250, 0.55); color: #ddd6fe; }
+.qae-btw-hint { color: #cbd5e1; font-size: 12.2px; line-height: 1.6; padding: 6px 2px; }
 .qae-close { border: none; background: transparent; color: #cbd5e1; font-size: 13px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .qae-close:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 .qae-snippet { padding: 6px 12px; font-size: 11.5px; color: #cbd5e1; background: rgba(15, 23, 42, 0.72); border-bottom: 1px solid rgba(148, 163, 184, 0.14); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }

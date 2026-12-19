@@ -104,6 +104,43 @@ def _is_compact_slash_command(blocks: list[dict[str, Any]]) -> bool:
     return bool(re.match(r"^/compact(?:\s|$)", joined, re.IGNORECASE))
 
 
+_ACP_FLAGS_CACHE_LOCK = threading.Lock()
+_ACP_FLAGS_CACHE: dict[str, frozenset[str]] = {}
+
+
+def detect_acp_flags(agy_bin: str, *, popen_kwargs: dict[str, Any] | None = None) -> frozenset[str]:
+    """Detect optional `agy acp` CLI flags (e.g. --sandbox, --add-dir in AGY v1.6.0+). Cached per binary."""
+    key = str(agy_bin or "").strip()
+    if not key:
+        return frozenset()
+    with _ACP_FLAGS_CACHE_LOCK:
+        cached = _ACP_FLAGS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    found: set[str] = set()
+    try:
+        proc = subprocess.run(
+            [key, "acp", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            env=_build_child_env(),
+            **(popen_kwargs or {}),
+        )
+        help_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        for flag in ("--sandbox", "--add-dir", "--agent"):
+            if flag in help_txt:
+                found.add(flag)
+    except Exception:
+        pass
+    res = frozenset(found)
+    with _ACP_FLAGS_CACHE_LOCK:
+        _ACP_FLAGS_CACHE[key] = res
+    return res
+
+
 class AcpWorker:
     """Owns a single `agy acp` subprocess bound to one active conversation at a time."""
 
@@ -200,11 +237,27 @@ class AcpWorker:
     def start(self) -> dict[str, Any]:
         with self.lifecycle_lock:
             self.stop()
-            cmd = [self.bridge._find_agy(), "acp"]
+            agy_bin = self.bridge._find_agy()
+            cmd = [agy_bin, "acp"]
             if self.bridge.skip_permissions:
                 cmd.append("--dangerously-skip-permissions")
+            settings = self.bridge.get_settings()
+            want_sandbox = bool(settings.get("acpSandbox", False))
+            raw_extra_dirs = settings.get("acpExtraDirs") or []
+            if want_sandbox or raw_extra_dirs:
+                supported_flags = detect_acp_flags(agy_bin, popen_kwargs=self.bridge._popen_kwargs())
+                if want_sandbox and "--sandbox" in supported_flags:
+                    cmd.append("--sandbox")
+                if raw_extra_dirs and "--add-dir" in supported_flags:
+                    for raw_d in raw_extra_dirs:
+                        try:
+                            p = Path(str(raw_d).strip()).expanduser()
+                            if p.is_dir():
+                                cmd.extend(["--add-dir", str(p.resolve())])
+                        except Exception:
+                            continue
             env = _build_child_env()
-            compact_ov = str(self.bridge.get_settings().get("autoCompactOverride") or "").strip()
+            compact_ov = str(settings.get("autoCompactOverride") or "").strip()
             if compact_ov:
                 env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_ov
             else:

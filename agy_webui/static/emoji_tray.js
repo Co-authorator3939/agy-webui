@@ -20,8 +20,9 @@
 
   let editMode = false;
   let _syncTimer = null;
+  let _pendingSyncSnap = null;
   let _backendHydrated = false;
-  const STARTER_SET = new Set(STARTER);
+  let _localDirty = false;
 
   function saveLocalOnly(list) {
     try {
@@ -29,30 +30,78 @@
     } catch {}
   }
 
+  async function refreshCsrfToken() {
+    try {
+      const r = await fetch("/", { cache: "no-store" });
+      if (!r.ok) return "";
+      const html = await r.text();
+      const m = html.match(/<meta\s+name=["']agy-csrf["']\s+content=["']([^"']+)["']/i);
+      if (m && m[1]) {
+        const meta = document.querySelector('meta[name="agy-csrf"]');
+        if (meta) meta.setAttribute("content", m[1]);
+        return m[1];
+      }
+    } catch {}
+    return "";
+  }
+
+  async function postEmojisToBackend(snap, opts = {}) {
+    const payload = JSON.stringify({ emojis: snap });
+    const doFetch = (token) =>
+      fetch("/api/my-emojis", {
+        method: "POST",
+        keepalive: !!opts.keepalive,
+        headers: {
+          "Content-Type": "application/json",
+          "X-AGY-Token": token || window.AgyCommon?.getCsrfToken?.() || "",
+        },
+        body: payload,
+      });
+    try {
+      let r = await doFetch();
+      if (r.status === 403 && !opts.keepalive) {
+        const fresh = await refreshCsrfToken();
+        if (fresh) r = await doFetch(fresh);
+      }
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        console.warn("[emoji_tray] sync failed:", j.error || `HTTP ${r.status}`);
+        return false;
+      }
+      _localDirty = false;
+      return true;
+    } catch (err) {
+      console.warn("[emoji_tray] sync error:", err?.message || err);
+      return false;
+    }
+  }
+
+  function flushPendingSync(useKeepalive = false) {
+    if (_syncTimer) {
+      clearTimeout(_syncTimer);
+      _syncTimer = null;
+    }
+    if (_pendingSyncSnap) {
+      const snap = _pendingSyncSnap;
+      _pendingSyncSnap = null;
+      postEmojisToBackend(snap, { keepalive: useKeepalive });
+    }
+  }
+
   function scheduleBackendSync(list) {
     const snap = (list || []).slice(0, MAX_EMOJIS);
+    _pendingSyncSnap = snap;
+    _localDirty = true;
     if (_syncTimer) clearTimeout(_syncTimer);
     _syncTimer = setTimeout(() => {
       _syncTimer = null;
-      fetch("/api/my-emojis", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-AGY-Token": window.AgyCommon?.getCsrfToken?.() || "",
-        },
-        body: JSON.stringify({ emojis: snap }),
-      })
-        .then(async (r) => {
-          if (!r.ok) {
-            const j = await r.json().catch(() => ({}));
-            console.warn("[emoji_tray] sync failed:", j.error || `HTTP ${r.status}`);
-          }
-        })
-        .catch((err) => {
-          console.warn("[emoji_tray] sync error:", err?.message || err);
-        });
-    }, 220);
+      const toSend = _pendingSyncSnap;
+      _pendingSyncSnap = null;
+      if (toSend) postEmojisToBackend(toSend);
+    }, 180);
   }
+
+  window.addEventListener("pagehide", () => flushPendingSync(true));
 
   function loadEmojis() {
     try {
@@ -76,20 +125,16 @@
 
   async function hydrateFromBackend() {
     try {
-      const r = await fetch("/api/my-emojis");
+      const r = await fetch("/api/my-emojis", { cache: "no-store" });
       if (!r.ok) return;
       const data = await r.json();
       if (!data || !data.ok || !Array.isArray(data.emojis)) return;
       _backendHydrated = true;
-      const remote = data.emojis.filter((x) => typeof x === "string" && x.trim());
-      const remoteSet = new Set(remote);
-      // Preserve any brand-new non-starter emoji cached locally before backend caught up
-      const localExtras = loadEmojis().filter((e) => !remoteSet.has(e) && !STARTER_SET.has(e));
-      const merged = [...localExtras, ...remote].slice(0, MAX_EMOJIS);
-      saveLocalOnly(merged);
-      if (localExtras.length > 0) {
-        scheduleBackendSync(merged);
-      }
+      // If user already edited locally before initial fetch finished, let local edit win
+      if (_localDirty || _pendingSyncSnap) return;
+      // Backend my_emojis.json is the single source of truth — never resurrect stale localStorage emojis!
+      const remote = data.emojis.filter((x) => typeof x === "string" && x.trim()).slice(0, MAX_EMOJIS);
+      saveLocalOnly(remote);
       if ($("emojiPopover")?.classList.contains("show")) renderEmojiGrid();
     } catch {}
   }

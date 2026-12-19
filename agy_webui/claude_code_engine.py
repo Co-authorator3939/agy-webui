@@ -33,7 +33,7 @@ CLAUDE_MODEL_OPTIONS: list[tuple[str, str]] = [
 ]
 
 CLAUDE_EFFORT_OPTIONS: list[tuple[str, str]] = [
-    ("default", "預設 Effort"),
+    ("default", "預設"),
     ("low", "Low"),
     ("medium", "Medium"),
     ("high", "High"),
@@ -64,6 +64,13 @@ def _default_claude_config_dir() -> Path:
     return Path.home() / ".claude"
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val)) if val not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _read_claude_oauth_creds(config_dir: Path | None = None) -> dict[str, Any] | None:
     """Read local Claude Code OAuth credentials (read-only, never logged or returned to clients)."""
     env_tok = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
@@ -86,7 +93,7 @@ def _read_claude_oauth_creds(config_dir: Path | None = None) -> dict[str, Any] |
                     "accessToken": str(oauth.get("accessToken") or "").strip(),
                     "subscriptionType": str(oauth.get("subscriptionType") or "").strip(),
                     "rateLimitTier": str(oauth.get("rateLimitTier") or "").strip(),
-                    "expiresAt": int(oauth.get("expiresAt") or 0),
+                    "expiresAt": _safe_int(oauth.get("expiresAt"), 0),
                 }
 
     if sys.platform == "darwin":
@@ -106,7 +113,7 @@ def _read_claude_oauth_creds(config_dir: Path | None = None) -> dict[str, Any] |
                             "accessToken": str(oauth.get("accessToken") or "").strip(),
                             "subscriptionType": str(oauth.get("subscriptionType") or "").strip(),
                             "rateLimitTier": str(oauth.get("rateLimitTier") or "").strip(),
-                            "expiresAt": int(oauth.get("expiresAt") or 0),
+                            "expiresAt": _safe_int(oauth.get("expiresAt"), 0),
                         }
         except Exception:
             pass
@@ -662,10 +669,46 @@ def _find_claude_binary() -> str:
     return ""
 
 
+_CLAUDE_CLI_FLAGS_LOCK = threading.Lock()
+_CLAUDE_CLI_FLAGS_CACHE: dict[str, frozenset[str] | None] = {}
+
+
 def _wrap_cli_cmd(binary: str, args: list[str]) -> list[str]:
     if os.name == "nt" and binary.lower().endswith((".cmd", ".bat")):
-        return ["cmd.exe", "/d", "/s", "/c", binary, *args]
+        return ["cmd.exe", "/d", "/c", binary, *args]
     return [binary, *args]
+
+
+def _detect_claude_cli_flags(binary: str) -> frozenset[str] | None:
+    """Detect optional Claude Code CLI flags (e.g. --permission-prompts). Returns None if probe fails."""
+    key = str(binary or "").strip()
+    if not key:
+        return None
+    with _CLAUDE_CLI_FLAGS_LOCK:
+        if key in _CLAUDE_CLI_FLAGS_CACHE:
+            return _CLAUDE_CLI_FLAGS_CACHE[key]
+    detected: frozenset[str] | None = None
+    try:
+        kw: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 5.0,
+            "env": _build_claude_env(),
+        }
+        if os.name == "nt":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(_wrap_cli_cmd(key, ["--help"]), **kw)
+        help_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode == 0 and help_txt.strip():
+            found = {flag for flag in ("--permission-prompts", "--effort") if flag in help_txt}
+            detected = frozenset(found)
+    except Exception:
+        detected = None
+    with _CLAUDE_CLI_FLAGS_LOCK:
+        _CLAUDE_CLI_FLAGS_CACHE[key] = detected
+    return detected
 
 
 def _terminate_proc_tree(proc: subprocess.Popen[str]) -> None:
@@ -857,7 +900,7 @@ class ClaudeCodeEngine:
         )
         try:
             with urllib.request.urlopen(req, timeout=6.0) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                body = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
             buckets = _parse_oauth_usage_buckets(body if isinstance(body, dict) else {})
             return {
                 "ok": True,
@@ -950,24 +993,29 @@ class ClaudeCodeEngine:
                 "fetchedAt": int(now),
             }
 
-    def get_quota(self, force: bool = False) -> dict[str, Any]:
-        """Non-blocking SWR quota getter (5m fresh TTL, 15s manual cooldown, 10m 429 backoff)."""
+    def get_quota(self, force: bool = False, *, peek_only: bool = False) -> dict[str, Any]:
+        """Non-blocking SWR quota getter (5m fresh TTL, 15s manual cooldown, 10m 429 backoff).
+
+        When peek_only=True (e.g. generic AGY /api/status poll), returns cached snapshot without
+        touching local credentials/Keychain or sending outbound Anthropic requests.
+        """
         now = time.time()
         should_spawn = False
         with self._lock:
             snap = dict(self._quota_cache) if self._quota_cache is not None else None
-            age = now - self._quota_fetched_at if self._quota_fetched_at > 0 else 1e9
-            in_backoff = now < self._quota_backoff_until
-            since_attempt = now - self._quota_last_attempt_at
-            if not self._quota_refreshing:
-                if force:
-                    if since_attempt >= 15.0 and not in_backoff:
+            if not peek_only:
+                age = now - self._quota_fetched_at if self._quota_fetched_at > 0 else 1e9
+                in_backoff = now < self._quota_backoff_until
+                since_attempt = now - self._quota_last_attempt_at
+                if not self._quota_refreshing:
+                    if force:
+                        if since_attempt >= 15.0 and not in_backoff:
+                            should_spawn = True
+                    elif not in_backoff and (snap is None or age >= 300.0) and since_attempt >= 30.0:
                         should_spawn = True
-                elif not in_backoff and (snap is None or age >= 300.0) and since_attempt >= 30.0:
-                    should_spawn = True
-            if should_spawn:
-                self._quota_refreshing = True
-                self._quota_last_attempt_at = now
+                if should_spawn:
+                    self._quota_refreshing = True
+                    self._quota_last_attempt_at = now
 
         if should_spawn:
             def _bg() -> None:
@@ -1445,10 +1493,13 @@ class ClaudeCodeEngine:
                         m_model = str(m.get("model") or last_model or "claude-default")
                         last_model = m_model
                         t_list = [t for t in (m.get("tools") or []) if isinstance(t, dict)]
-                        call_names = [str(t.get("kind") or t.get("title") or "tool") for t in t_list]
-                        for t in t_list:
+                        call_names = [
+                            str(t.get("name") or t.get("kind") or str(t.get("title") or "tool").split(":", 1)[0]).strip() or "tool"
+                            for t in t_list
+                        ]
+                        for t, cname in zip(t_list, call_names):
                             ok_t = str(t.get("status") or "completed") != "failed"
-                            tools.append({"ts": mts, "name": str(t.get("kind") or "tool"), "ok": ok_t, "err": "" if ok_t else "failed"})
+                            tools.append({"ts": mts, "name": cname, "ok": ok_t, "err": "" if ok_t else "failed"})
                         if idx == last_asst_idx and usage:
                             in_t = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
                             c_t = int(usage.get("cache_read_input_tokens") or 0)
@@ -1749,8 +1800,8 @@ class ClaudeCodeEngine:
             "--verbose",
             "--include-partial-messages",
         ])
-        claude_sid = str(sess.get("claudeSessionId") or "")
-        if claude_sid:
+        claude_sid = str(sess.get("claudeSessionId") or "").strip()
+        if claude_sid and not claude_sid.startswith("-") and _SAFE_CLI_UUID_RE.fullmatch(claude_sid):
             if sess.get("started"):
                 cmd.extend(["--resume", claude_sid])
             else:
@@ -1760,16 +1811,19 @@ class ClaudeCodeEngine:
         if model and model != "default" and model in _VALID_MODELS:
             cmd.extend(["--model", model])
 
+        detected_flags = _detect_claude_cli_flags(claude_bin)
         effort = str(sess.get("effort") or "default")
         if effort and effort != "default" and effort in _VALID_EFFORTS:
-            cmd.extend(["--effort", effort])
+            if detected_flags is None or "--effort" in detected_flags:
+                cmd.extend(["--effort", effort])
 
         perm_mode = str(sess.get("permissionMode") or "plan")
         if perm_mode not in _allowed_perm_modes():
             perm_mode = "plan"
         cmd.extend(["--permission-mode", perm_mode])
         if perm_mode != "bypassPermissions":
-            cmd.extend(["--permission-prompts", "none"])
+            if detected_flags is None or "--permission-prompts" in detected_flags:
+                cmd.extend(["--permission-prompts", "none"])
         return cmd
 
     def _run_turn_thread(
@@ -1957,12 +2011,27 @@ class ClaudeCodeEngine:
                                 tname = str(blk.get("name") or "tool")
                                 preview = _format_tool_input_preview(blk.get("input"))
                                 title = f"{tname}: {preview}" if preview else tname
-                                tool_entry = {"toolCallId": tid, "title": title, "status": "in_progress"}
+                                raw_in_obj = blk.get("input")
+                                raw_in_str = ""
+                                if raw_in_obj is not None:
+                                    try:
+                                        raw_in_str = json.dumps(raw_in_obj, ensure_ascii=False)[:4000]
+                                    except Exception:
+                                        raw_in_str = str(raw_in_obj)[:4000]
+                                tool_entry = {
+                                    "toolCallId": tid,
+                                    "name": tname,
+                                    "title": title,
+                                    "kind": tname.lower(),
+                                    "status": "in_progress",
+                                    "rawInput": raw_in_str,
+                                    "rawOutput": "",
+                                }
                                 tools_map[tid] = tool_entry
                                 self._update_live_turn(session_id, tool_entry=tool_entry)
                                 self._broadcast(
                                     "session_update",
-                                    {"sessionId": session_id, "update": {"sessionUpdate": "tool_call", **tool_entry}},
+                                    {"sessionId": session_id, "update": {"sessionUpdate": "tool_call", "toolCallId": tid, "title": title, "status": "in_progress"}},
                                 )
                             elif btype == "text" and not got_stream_text:
                                 chunk = str(blk.get("text") or "")
@@ -1992,6 +2061,12 @@ class ClaudeCodeEngine:
                             status = "failed" if blk.get("is_error") else "completed"
                             if tid in tools_map:
                                 tools_map[tid]["status"] = status
+                                out_val = blk.get("content")
+                                if isinstance(out_val, str):
+                                    tools_map[tid]["rawOutput"] = out_val[:4000]
+                                elif isinstance(out_val, list):
+                                    parts = [str(x.get("text") or "") for x in out_val if isinstance(x, dict) and x.get("type") == "text"]
+                                    tools_map[tid]["rawOutput"] = "\n".join(parts)[:4000]
                             self._update_live_turn(session_id, tool_status=(tid, status))
                             self._broadcast(
                                 "session_update",

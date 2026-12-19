@@ -1282,20 +1282,35 @@
     explainPopEl.id = "qaStrataPopover";
     explainPopEl.className = "qa-explain-popover";
     explainPopEl.setAttribute("role", "dialog");
-    explainPopEl.setAttribute("aria-label", "本地模型 隨堂解惑（0額度）");
+    explainPopEl.setAttribute("aria-label", "隨堂解惑與 /btw 側問");
+    const savedEngine = (() => {
+      try {
+        const v = localStorage.getItem("agy_explain_engine_v1") || "auto";
+        return ["auto", "local", "cloud"].includes(v) ? v : "auto";
+      } catch {
+        return "auto";
+      }
+    })();
     explainPopEl.innerHTML =
       `<div class="qae-head" title="按住拖曳移動位置">` +
-      `  <div class="qae-title"><span>🏠</span><strong>本地模型隨堂解惑</strong><span class="qae-zero-tag">0 雲端額度</span></div>` +
-      `  <button type="button" class="qae-close" title="關閉">✕</button>` +
+      `  <div class="qae-title"><span>🏠</span><strong id="qaeTitleText">隨堂解惑 · /btw</strong><span id="qaeQuotaTag" class="qae-zero-tag">本地優先</span></div>` +
+      `  <div class="qae-head-right">` +
+      `    <select id="qaeEngineSel" class="qae-engine-sel" title="預設優先使用本地模型（0 額度）；無本地模型時自動改用雲端，也可手動指定">` +
+      `      <option value="auto"${savedEngine === "auto" ? " selected" : ""}>自動(本地優先)</option>` +
+      `      <option value="local"${savedEngine === "local" ? " selected" : ""}>僅本地</option>` +
+      `      <option value="cloud"${savedEngine === "cloud" ? " selected" : ""}>雲端</option>` +
+      `    </select>` +
+      `    <button type="button" class="qae-close" title="關閉">✕</button>` +
+      `  </div>` +
       `</div>` +
       `<div class="qae-snippet" id="qaeSnippet"></div>` +
-      `<div class="qae-modes">` +
+      `<div class="qae-modes" id="qaeModesRow">` +
       `  <button type="button" class="qae-mode-btn active" data-mode="explain">💡 白話解釋</button>` +
       `  <button type="button" class="qae-mode-btn" data-mode="translate">🌐 翻譯繁中</button>` +
       `  <button type="button" class="qae-mode-btn" data-mode="terms">📖 專有名詞</button>` +
       `</div>` +
       `<div class="qae-ask-row">` +
-      `  <input type="text" id="qaeCustomInput" class="qae-custom-input" placeholder="或直接追問一句（Enter 送出，0額度）…" />` +
+      `  <input type="text" id="qaeCustomInput" class="qae-custom-input" placeholder="輸入側問或追問（Enter 送出，不污染主線）…" />` +
       `  <button type="button" id="qaeCustomBtn" class="qae-custom-btn">問</button>` +
       `</div>` +
       `<div class="qae-body" id="qaeBody">` +
@@ -1318,7 +1333,7 @@
     // Drag header to reposition explain popover cleanly without obstructing text behind it
     const dragHead = explainPopEl.querySelector(".qae-head");
     dragHead?.addEventListener("mousedown", (e) => {
-      if (e.target.closest("button")) return;
+      if (e.target.closest("button, select, option")) return;
       e.preventDefault();
       explainInteracting = true;
       const startX = e.clientX;
@@ -1382,12 +1397,31 @@
       });
     });
 
+    const engineSel = explainPopEl.querySelector("#qaeEngineSel");
+    engineSel?.addEventListener("change", () => {
+      const val = engineSel.value || "auto";
+      try { localStorage.setItem("agy_explain_engine_v1", val); } catch {}
+      if (!explainPopEl._ctx) return;
+      const isBtw = Boolean(explainPopEl._ctx.isBtw);
+      const q = (explainPopEl.querySelector("#qaeCustomInput")?.value || explainPopEl._lastQuestion || "").trim();
+      if (isBtw) {
+        if (q) runStrataExplain(explainPopEl._ctx, "btw", q);
+      } else {
+        runStrataExplain(explainPopEl._ctx, explainPopEl._lastMode || "explain", explainPopEl._lastQuestion || "");
+      }
+    });
+
     const customInput = explainPopEl.querySelector("#qaeCustomInput");
     const submitCustom = () => {
       if (!explainPopEl._ctx) return;
       const q = (customInput?.value || "").trim();
       if (!q) return;
-      runStrataExplain(explainPopEl._ctx, "custom", q);
+      const mode = explainPopEl._ctx.isBtw ? "btw" : "custom";
+      if (explainPopEl._ctx.isBtw) {
+        const snap = collectRecentChatContext();
+        explainPopEl._ctx.context = snap.text;
+      }
+      runStrataExplain(explainPopEl._ctx, mode, q);
     };
     explainPopEl.querySelector("#qaeCustomBtn")?.addEventListener("click", submitCustom);
     customInput?.addEventListener("keydown", (e) => {
@@ -1547,8 +1581,18 @@
     const verifyBox = pop.querySelector("#qaeVerifyBox");
     const verifyBtn = pop.querySelector("#qaeVerifyBtn");
     const metaEl = pop.querySelector("#qaeMeta");
+    const quotaTag = pop.querySelector("#qaeQuotaTag");
+    const engineSel = pop.querySelector("#qaeEngineSel");
+    const engine = engineSel?.value || "auto";
+    if (quotaTag) {
+      quotaTag.classList.toggle("cloud", engine === "cloud");
+      quotaTag.textContent = engine === "cloud" ? "☁️ 雲端模式" : (engine === "local" ? "0 雲端額度" : "本地優先");
+    }
     if (initBox) {
-      initBox.innerHTML = `<div class="qae-loading">⚡ 本地模型 (本地 GPU) 快速整理中…</div>`;
+      const loadMsg = engine === "cloud"
+        ? "☁️ 雲端側問快速整理中…"
+        : "⚡ 本地優先快速整理中…";
+      initBox.innerHTML = `<div class="qae-loading">${loadMsg}</div>`;
     }
     if (verifyBox) {
       verifyBox.style.display = "none";
@@ -1558,40 +1602,56 @@
       verifyBtn.disabled = true;
       verifyBtn.textContent = "🌐 聯網查證";
     }
-    if (metaEl) metaEl.textContent = "0 額度 · 不污染主線上下文";
+    if (metaEl) metaEl.textContent = "不污染主線上下文";
 
     try {
       const res = await window.api("/api/local/explain", {
-        text: ctx.text,
-        source: ctx.source,
+        text: ctx.text || "",
+        source: ctx.source || "",
+        context: ctx.context || "",
         mode,
         question,
+        engine,
       });
       if (seq !== explainAbortSeq) return;
       if (!res?.ok) {
         if (initBox) {
-          initBox.innerHTML = `<div class="qae-err">⚠️ ${escHtml(res?.error || "本地模型 暫時無法回應")}</div>`;
+          initBox.innerHTML = `<div class="qae-err">⚠️ ${escHtml(res?.error || "暫時無法回應")}</div>`;
         }
         return;
       }
       const ans = String(res.answer || "").trim();
       pop._lastAnswer = ans;
       pop._lastHints = Array.isArray(res.searchHints) ? res.searchHints : [];
+      const isCloud = res.backend === "cloud";
+      if (quotaTag) {
+        quotaTag.classList.toggle("cloud", isCloud);
+        quotaTag.textContent = isCloud
+          ? (res.fallbackUsed ? "☁️ 雲端備援" : "☁️ 雲端回覆")
+          : "0 雲端額度";
+      }
       if (initBox) {
         initBox.innerHTML =
           typeof window.renderMarkdown === "function"
             ? window.renderMarkdown(ans)
             : escHtml(ans).replace(/\n/g, "<br>");
       }
-      if (verifyBtn) verifyBtn.disabled = false;
+      if (verifyBtn) {
+        const canVerify = res.localOnline !== false;
+        verifyBtn.disabled = !canVerify;
+        verifyBtn.style.display = ctx.isBtw && !ctx.text ? "none" : "";
+        verifyBtn.title = canVerify
+          ? "請本地模型呼叫免費聯網搜尋查證不確定內容（0 雲端額度）"
+          : "本地模型未連線，無法啟用 0 額度聯網查證";
+      }
       const meta = res.meta || {};
-      const parts = ["0 額度"];
+      const parts = [isCloud ? (res.fallbackUsed ? "☁️ 無本地·自動雲端" : "☁️ 雲端") : "🏠 0 額度"];
       if (meta.tps) parts.push(`⚡ ${meta.tps} t/s`);
       if (meta.elapsedSec) parts.push(`${meta.elapsedSec}s`);
       if (metaEl) metaEl.textContent = parts.join(" · ");
 
       // Auto trigger 0-quota web search verification when uncertainty/undefined terms detected
-      if (res.needsVerify) {
+      if (res.needsVerify && ctx.text) {
         runStrataVerify(ctx, mode, question, ans, pop._lastHints, seq, false);
       }
     } catch (err) {
@@ -1602,10 +1662,94 @@
     }
   }
 
-  function openStrataExplain(ctx, mode = "explain") {
+  function collectRecentChatContext(maxMsgs = 6, maxChars = 3600) {
+    const chatEl = $id("chat");
+    if (!chatEl) return { count: 0, text: "" };
+    const nodes = Array.from(chatEl.querySelectorAll(".msg.user, .msg.ai")).slice(-maxMsgs);
+    const lines = [];
+    let total = 0;
+    for (const node of nodes) {
+      const isUser = node.classList.contains("user");
+      const clone = node.cloneNode(true);
+      clone.querySelectorAll(".msg-hover-bar, .msg-meta, .thinking-box, .tool-card, .msg-react-chips, .qa-hist-block").forEach((n) => n.remove());
+      const raw = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+      if (!raw) continue;
+      const clipped = raw.length > 700 ? raw.slice(0, 700) + "…" : raw;
+      const entry = `[${isUser ? "使用者" : "AI"}] ${clipped}`;
+      if (total + entry.length > maxChars && lines.length > 0) break;
+      lines.push(entry);
+      total += entry.length;
+    }
+    return { count: lines.length, text: lines.join("\n") };
+  }
+
+  function openBtwSideQuestion(initialQuestion = "") {
     const pop = ensureExplainPopover();
+    const snap = collectRecentChatContext();
+    const ctx = {
+      isBtw: true,
+      text: "",
+      source: "目前對話",
+      context: snap.text,
+      rect: null,
+    };
     pop._ctx = ctx;
     applyExplainSavedSize(pop);
+    const modesRow = pop.querySelector("#qaeModesRow");
+    if (modesRow) modesRow.style.display = "none";
+    const annotBtn = pop.querySelector("#qaeToAnnotBtn");
+    if (annotBtn) annotBtn.style.display = "none";
+    const verifyBtn = pop.querySelector("#qaeVerifyBtn");
+    if (verifyBtn) verifyBtn.style.display = "none";
+    const snipEl = pop.querySelector("#qaeSnippet");
+    if (snipEl) {
+      snipEl.textContent = snap.count
+        ? `💬 /btw 側問 · 只讀最近 ${snap.count} 則對話當參考，不打斷主線`
+        : "💬 /btw 側問 · 單次旁枝快問（不打斷也絕不改寫主對話）";
+      snipEl.title = "只讀取目前對話當參考，不打斷正在跑的任務、也不寫入主對話紀錄；預設優先用本地 0 額度模型，無本地時自動改用雲端";
+    }
+    const inp = pop.querySelector("#qaeCustomInput");
+    const q = String(initialQuestion || "").trim();
+    if (inp) {
+      inp.placeholder = "輸入 /btw 側問內容（Enter 送出，不打斷主線）…";
+      inp.value = q;
+    }
+    // Show first so offsetWidth/offsetHeight reflect actual (possibly user-resized) box dimensions
+    pop.classList.add("show");
+    const rectNow = pop.getBoundingClientRect();
+    const w = rectNow.width || parseFloat(pop.style.width) || 452;
+    const h = rectNow.height || parseFloat(pop.style.height) || 420;
+    const left = Math.max(12, Math.min(window.innerWidth - w - 18, window.innerWidth - w - 22));
+    const top = Math.max(64, Math.min(window.innerHeight - h - 96, 86));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+
+    if (q) {
+      runStrataExplain(ctx, "btw", q);
+    } else {
+      const initBox = pop.querySelector("#qaeInitBox");
+      const verifyBox = pop.querySelector("#qaeVerifyBox");
+      const metaEl = pop.querySelector("#qaeMeta");
+      if (verifyBox) { verifyBox.style.display = "none"; verifyBox.innerHTML = ""; }
+      if (initBox) {
+        initBox.innerHTML = `<div class="qae-btw-hint">💬 直接輸入任何旁枝問題按 Enter 送出（只讀取目前對話當參考，<strong>不會打斷正在跑的任務，也不會寫入主對話</strong>）。<br>預設 <strong>本地模型優先（0 額度）</strong>，未接本地時會自動改用雲端，也可在右上角隨時手動切換。</div>`;
+      }
+      if (metaEl) metaEl.textContent = "不打斷主線 · 不寫入主對話";
+      setTimeout(() => inp?.focus(), 20);
+    }
+  }
+
+  function openStrataExplain(ctx, mode = "explain") {
+    const pop = ensureExplainPopover();
+    ctx.isBtw = false;
+    pop._ctx = ctx;
+    applyExplainSavedSize(pop);
+    const modesRow = pop.querySelector("#qaeModesRow");
+    if (modesRow) modesRow.style.display = "";
+    const annotBtn = pop.querySelector("#qaeToAnnotBtn");
+    if (annotBtn) annotBtn.style.display = "";
+    const verifyBtn = pop.querySelector("#qaeVerifyBtn");
+    if (verifyBtn) verifyBtn.style.display = "";
     const snipEl = pop.querySelector("#qaeSnippet");
     if (snipEl) {
       const flat = ctx.text.replace(/\s+/g, " ").trim();
@@ -1614,7 +1758,10 @@
       snipEl.title = ctx.text;
     }
     const inp = pop.querySelector("#qaeCustomInput");
-    if (inp) inp.value = "";
+    if (inp) {
+      inp.placeholder = "或直接追問一句（Enter 送出，不污染主線）…";
+      inp.value = "";
+    }
     positionFloatingBox(pop, ctx.rect, false);
     runStrataExplain(ctx, mode, "");
   }
@@ -1678,6 +1825,7 @@
     insertTextToActiveNote,
     moveCard,
     ensureCardEditableAnchors,
+    openBtwSideQuestion,
     hideAll: () => { hideSelBar(); hideExplainPopover(); },
   };
 })();

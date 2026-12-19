@@ -64,9 +64,11 @@
     const pWrap = $id("uisDcPersonaWrap");
     const gWrap = $id("uisDcGeminiCatWrap");
     const aWrap = $id("uisDcAcpSessWrap");
+    const aHint = $id("uisDcAcpSessHint");
     if (pWrap) pWrap.style.display = engine === "local" ? "" : "none";
     if (gWrap) gWrap.style.display = engine === "gemini" ? "" : "none";
     if (aWrap) aWrap.style.display = engine === "acp" ? "" : "none";
+    if (aHint) aHint.style.display = engine === "acp" ? "" : "none";
   }
 
   function renderDiscordOptions(opts, cfg) {
@@ -82,12 +84,22 @@
     const aSel = $id("uisDcAcpSessSel");
     if (aSel && Array.isArray(cachedDiscordOptions.sessions)) {
       const cur = cfg ? String(cfg.acpSessionId ?? "") : aSel.value;
-      const items = [`<option value="">請選擇要綁定的 AGY 對話…</option>`].concat(
-        cachedDiscordOptions.sessions.map(
-          (s) => `<option value="${escapeHtmlSafe(s.id)}">${escapeHtmlSafe(s.title)} (${escapeHtmlSafe(s.id.slice(0, 8))})</option>`
-        )
-      );
-      aSel.innerHTML = items.join("");
+      const localItems = [];
+      const pinnedItems = [];
+      const cloudItems = [];
+      for (const s of cachedDiscordOptions.sessions) {
+        if (!s || !s.id) continue;
+        const kind = s.kind || (String(s.id).startsWith("local_") ? "local" : "cloud");
+        const opt = `<option value="${escapeHtmlSafe(s.id)}">${escapeHtmlSafe(s.title)} (${escapeHtmlSafe(String(s.id).slice(0, 8))})</option>`;
+        if (kind === "local") localItems.push(opt);
+        else if (kind === "pinned") pinnedItems.push(opt);
+        else cloudItems.push(opt);
+      }
+      const parts = [`<option value="">請選擇要綁定的本地或雲端對話…</option>`];
+      if (localItems.length) parts.push(`<optgroup label="🏠 本地模型 (0額度)">${localItems.join("")}</optgroup>`);
+      if (pinnedItems.length) parts.push(`<optgroup label="📌 置頂對話">${pinnedItems.join("")}</optgroup>`);
+      if (cloudItems.length) parts.push(`<optgroup label="💬 近期雲端對話">${cloudItems.join("")}</optgroup>`);
+      aSel.innerHTML = parts.join("");
       if (cur) aSel.value = cur;
     }
   }
@@ -146,8 +158,9 @@
         const owners = Array.isArray(cfg.ownerUserIds) ? cfg.ownerUserIds : (Array.isArray(cfg.allowedUserIds) ? cfg.allowedUserIds : []);
         const allowCnt = owners.length;
         const wlCnt = Array.isArray(cfg.listenAllowlist) ? cfg.listenAllowlist.filter((x) => x && x.enabled && !x.blocked).length : 0;
+        const isCloudAcp = cfg.engine === "acp" && !String(cfg.acpSessionId || "").startsWith("local_");
         const warnNoAllow =
-          (cfg.accessMode === "allowlist_only" || cfg.engine === "acp") && allowCnt === 0
+          (cfg.accessMode === "allowlist_only" || isCloudAcp) && allowCnt === 0
             ? ` · <span style="color:#fcd34d">尚未填寫所有者 ID，目前將攔截所有訊息</span>`
             : "";
         const wlTxt = wlCnt > 0 ? ` · 互動白名單 ${wlCnt} 人` : "";
@@ -290,11 +303,39 @@
       + `<div style="opacity:0.8; margin-top:2px">載入清單：${escapeHtmlSafe(coreTxt)}</div>`;
   }
 
+  async function fetchDiscordOptionsWithFallback() {
+    const opts = await window.api("/api/discord/options").catch(() => null);
+    const hasSessions = opts && Array.isArray(opts.sessions) && opts.sessions.length > 0;
+    if (hasSessions) return opts;
+    // Fallback to /api/sessions/tree if backend hasn't restarted yet or returned empty list
+    const tree = await window.api("/api/sessions/tree").catch(() => null);
+    if (!tree || typeof tree !== "object") return opts;
+    const merged = [];
+    const seen = new Set();
+    const pushItem = (it, kind) => {
+      const sid = String((it && it.sessionId) || "");
+      if (!sid || seen.has(sid)) return;
+      seen.add(sid);
+      merged.push({
+        id: sid,
+        title: String((it && it.title) || sid.slice(0, 12)).slice(0, 60),
+        kind,
+        modelLabel: String((it && (it.modelLabel || it.model)) || ""),
+      });
+    };
+    for (const it of tree.localRooms || []) pushItem(it, "local");
+    for (const it of tree.pinned || []) pushItem(it, "pinned");
+    for (const grp of tree.groups || []) {
+      for (const it of (grp && grp.sessions) || []) pushItem(it, "cloud");
+    }
+    return Object.assign({}, opts || { ok: true, personas: [] }, { ok: true, sessions: merged.slice(0, 60) });
+  }
+
   async function loadDiscordConfig() {
     try {
       const [cfgRes, optRes] = await Promise.all([
         window.api("/api/discord/config").catch(() => null),
-        window.api("/api/discord/options").catch(() => null),
+        fetchDiscordOptionsWithFallback().catch(() => null),
       ]);
       if (optRes && optRes.ok) cachedDiscordOptions = optRes;
       if (cfgRes && cfgRes.ok) {
@@ -1041,7 +1082,21 @@
     };
     $id("uisDcEngineSel")?.addEventListener("change", (e) => {
       syncDiscordEngineFields(e.target.value);
+      if (e.target.value === "acp") {
+        fetchDiscordOptionsWithFallback().then((opts) => {
+          if (opts) renderDiscordOptions(opts, cachedDiscordConfig);
+        }).catch(() => {});
+      }
       saveDiscordRules(null);
+    });
+    $id("uisDcRefreshSessBtn")?.addEventListener("click", async () => {
+      const btn = $id("uisDcRefreshSessBtn");
+      if (btn) btn.disabled = true;
+      try {
+        const opts = await fetchDiscordOptionsWithFallback();
+        if (opts) renderDiscordOptions(opts, cachedDiscordConfig);
+      } catch (_) {}
+      if (btn) btn.disabled = false;
     });
     for (const selId of ["uisDcPersonaSel", "uisDcGeminiCatSel", "uisDcAcpSessSel", "uisDcGateSel", "uisDcListenPolicySel", "uisDcAccessSel", "uisDcReplyModeSel", "uisDcWebSearchSel"]) {
       $id(selId)?.addEventListener("change", () => {

@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
-<link rel="stylesheet" href="/static/v05.css?v=20261219b" />
-<link rel="stylesheet" href="/static/v07.css?v=20261208e" />
+<link rel="stylesheet" href="/static/v05.css?v=20261219c" />
+<link rel="stylesheet" href="/static/v07.css?v=20261219c" />
 </head>
 <body>
 <div id="app" class="app">
@@ -333,6 +333,7 @@
               </div>
             </div>
             <button id="pickImgBtn" style="padding:4px 10px; font-size:12px">📎 選檔案 / 圖片</button>
+            <button id="btwSideBtn" type="button" style="padding:4px 9px; font-size:12px" title="開啟 /btw 側問（預設本地 0 額度優先，不打斷主線、不寫入主對話）">💬 /btw</button>
             <span>支援反白複製 · Ctrl+V 貼圖 · 拖放任意檔案</span>
           </div>
         </div>
@@ -1274,9 +1275,9 @@
         <div class="uis-dc-field">
           <label for="uisDcEngineSel">回覆大腦引擎</label>
           <select id="uisDcEngineSel" class="uis-cli-sel">
-            <option value="local">🏠 本地模型（0 雲端額度）</option>
+            <option value="local">🏠 本地模型（0 額度）</option>
             <option value="gemini">🔑 Google AI Studio（免費/直連）</option>
-            <option value="acp">⚡ 綁定 AGY 對話（僅限信任名單）</option>
+            <option value="acp">🔗 綁定指定對話 Session</option>
           </select>
         </div>
         <div class="uis-dc-field" id="uisDcPersonaWrap">
@@ -1296,11 +1297,15 @@
           </select>
         </div>
         <div class="uis-dc-field" id="uisDcAcpSessWrap" style="display:none">
-          <label for="uisDcAcpSessSel">綁定的 AGY 對話</label>
-          <select id="uisDcAcpSessSel" class="uis-cli-sel">
-            <option value="">請選擇要綁定的對話…</option>
-          </select>
+          <label for="uisDcAcpSessSel">選擇目標對話（從側邊欄挑選）</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="uisDcAcpSessSel" class="uis-cli-sel" style="flex:1;min-width:0">
+              <option value="">請選擇要綁定的本地或雲端對話…</option>
+            </select>
+            <button type="button" id="uisDcRefreshSessBtn" class="uis-cli-btn" title="重新載入側邊欄對話列表" style="padding:6px 10px;white-space:nowrap">↻</button>
+          </div>
         </div>
+        <div id="uisDcAcpSessHint" class="uis-cli-sub" style="display:none;grid-column:1 / -1;margin:-4px 0 2px;font-size:11.5px;opacity:.85">💡 收到 DC 訊息會直接注入此對話並即時同步；你在網頁裡自己跟此對話聊天不會發到 DC。</div>
         <div class="uis-dc-field">
           <label for="uisDcGateSel">預設頻道觸發策略（各伺服器可獨立覆寫）</label>
           <select id="uisDcGateSel" class="uis-cli-sel">
@@ -1426,6 +1431,22 @@
         <button id="uisCompactSaveBtn" type="button" class="primary" style="padding:5px 12px; font-size:12px; white-space:nowrap">💾 套用</button>
       </div>
       <div class="uis-cli-sub">對話快滿時自動整理舊記憶、騰出空間（新開或重啟底層通道後生效；對應 <code>AGY_CLI_AUTO_COMPACT_OVERRIDE</code>）。</div>
+    </div>
+
+    <div class="uis-sec-title">
+      <span>🛡️ CLI 沙盒與多工作區 (AGY v1.6.0+)</span>
+      <span id="uisAcpRuntimeHint" class="uis-sec-hint">標準模式</span>
+    </div>
+    <div class="uis-cli-card">
+      <div class="uis-cli-row" style="justify-content:space-between; align-items:center; gap:10px">
+        <label style="display:inline-flex; align-items:center; gap:7px; font-size:12.5px; color:#e2e8f0; cursor:pointer">
+          <input id="uisAcpSandboxChk" type="checkbox" style="width:auto" />
+          <span>啟用終端安全沙盒（限制 AI 執行系統指令的權限）</span>
+        </label>
+        <button id="uisAcpRuntimeSaveBtn" type="button" class="primary" style="padding:5px 12px; font-size:12px; white-space:nowrap">💾 套用</button>
+      </div>
+      <textarea id="uisAcpExtraDirs" rows="2" class="uis-cli-input" style="width:100%; box-sizing:border-box; resize:vertical; font-family:monospace; font-size:11.5px; line-height:1.45; background:#0b111c; color:#e6edf7; border:1px solid rgba(148,163,184,0.28); border-radius:7px; padding:6px 9px" placeholder="額外參考資料夾（每行一個本機路徑，讓 AI 同時讀取多個資料夾；留空則只讀目前工作區）"></textarea>
+      <div class="uis-cli-sub">對應 AGY CLI v1.6.0+ 的 <code>--sandbox</code> 與 <code>--add-dir</code>；舊版會自動略過，新開或重啟底層通道後生效。</div>
     </div>
 
     <div class="uis-sec-title">
@@ -1641,10 +1662,10 @@
 <script src="/static/ops.js"></script>
 <script src="/static/chatrooms.js?v=20261201b"></script>
 <script src="/static/chat_dock.js?v=20261208a"></script>
-<script src="/static/quote_annotator.js?v=20261208a"></script>
+<script src="/static/quote_annotator.js?v=20261219c"></script>
 <script src="/static/video_prep.js?v=20261207a"></script>
-<script src="/static/discord_settings.js?v=20261208a"></script>
-<script src="/static/ui_settings.js?v=20261208a"></script>
+<script src="/static/discord_settings.js?v=20261219c"></script>
+<script src="/static/ui_settings.js?v=20261219c"></script>
 <script src="/static/handoff_queue.js?v=20261204a"></script>
 <script src="/static/context_xray.js?v=20261219a"></script>
 <script src="/static/ask_question_card.js?v=20261210i"></script>
@@ -1991,15 +2012,19 @@ function renderClaudeCliStatus(info) {
   const verEl = $("claudeCliVer");
   if (verEl) verEl.textContent = ok ? (ver ? "v" + ver.replace(/^v/i, "") : "就緒") : "離線";
   const metaEl = $("claudeCliMeta");
-  if (metaEl) metaEl.textContent = ok ? (p.binary || "claude") : (p.error || "請先安裝 @anthropic-ai/claude-code 並登入");
+  if (metaEl) {
+    const metaTxt = ok ? (p.binary || "claude") : (p.error || "請先安裝 @anthropic-ai/claude-code 並登入");
+    metaEl.textContent = metaTxt;
+    metaEl.title = metaTxt;
+  }
 
   const barDot = $("claudeBarDot");
   const barTxt = $("claudeBarText");
   if (barDot) barDot.className = "sb-acp-dot " + (ok ? (busyCnt > 0 ? "busy" : "ok") : "warn");
   if (barTxt) {
-    if (!ok) barTxt.textContent = "Claude CLI 未偵測";
+    if (!ok) barTxt.textContent = "Claude 未偵測";
     else if (busyCnt > 0) barTxt.textContent = `Claude 執行中 (${busyCnt})`;
-    else barTxt.textContent = "Claude CLI 就緒";
+    else barTxt.textContent = "Claude 就緒";
   }
 }
 function renderClaudeUsageDock(summary) {
@@ -4360,6 +4385,12 @@ async function sendPrompt(mode = "queue", overrideText = null) {
   }
   if (!text.trim() && imgs.length === 0) return;
   $("emojiPopover")?.classList.remove("show");
+  const btwMatch = imgs.length === 0 ? text.trim().match(/^\/btw(?:\s+([\s\S]*))?$/i) : null;
+  if (btwMatch && window.QuoteAnnotatorUI?.openBtwSideQuestion) {
+    if (!isOverride) clearRichEditor();
+    window.QuoteAnnotatorUI.openBtwSideQuestion((btwMatch[1] || "").trim());
+    return;
+  }
   if (!isOverride && window._learnMyEmojis) window._learnMyEmojis(text);
   if (!state.sessionId) { if (getWorkbenchMode() === "claude") await newClaudeSession(); else await newSession(); }
 
@@ -4417,6 +4448,9 @@ async function sendPrompt(mode = "queue", overrideText = null) {
 
 $("sendBtn").onclick = () => sendPrompt("queue");
 $("interruptBtn").onclick = () => sendPrompt("interrupt");
+$("btwSideBtn")?.addEventListener("click", () => {
+  window.QuoteAnnotatorUI?.openBtwSideQuestion?.("");
+});
 $("compactBtn").onclick = () => {
   closeTopbarPopovers();
   if (!state.sessionId || state.busy || isClaudeSession(state.sessionId)) return;
@@ -5350,6 +5384,7 @@ window.markActiveToolAutoApproved = (p) => {
 };
 
 (async function init() {
+  applyWorkbenchChrome(state.workbenchMode);
   if (window.UiSettings && window.UiSettings.init) window.UiSettings.init();
   if (window.HandoffQueueUI && window.HandoffQueueUI.init) window.HandoffQueueUI.init();
   if (window.ContextXRayUI && window.ContextXRayUI.init) window.ContextXRayUI.init();
@@ -5358,7 +5393,15 @@ window.markActiveToolAutoApproved = (p) => {
   if (window.ChatroomsUI && window.ChatroomsUI.bindUi) window.ChatroomsUI.bindUi();
   if (window.ChatDockUI && window.ChatDockUI.bindUi) window.ChatDockUI.bindUi();
   if (window.QuoteAnnotatorUI && window.QuoteAnnotatorUI.bindUi) window.QuoteAnnotatorUI.bindUi();
-  const st = await api("/api/status");
+  // /api/status may legitimately return ok:false when AGY ACP workers are offline/uninstalled
+  // (e.g. local-only or /claude workbench users); never abort boot on ok:false.
+  let st = { ok: false };
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    if (r.ok) st = await r.json();
+  } catch (e) {
+    log("[status] " + (e?.message || e));
+  }
   const savedCwd = localStorage.getItem(LS.CWD);
   $("cwdInput").value = savedCwd || st.defaultCwd || "";
   initPrivacyMaskToggles();
@@ -5368,6 +5411,7 @@ window.markActiveToolAutoApproved = (p) => {
   applyWorkbenchChrome(state.workbenchMode);
   if (state.workbenchMode === "claude") {
     refreshClaudeStatus(false);
+    refreshClaudeQuota(false);
   } else {
     refreshQuota(false);
   }
@@ -5461,7 +5505,7 @@ function initPrivacyMaskToggles() {
 }
 </script>
 <script src="/static/timeline_minimap.js?v=20261204a"></script>
-<script src="/static/emoji_tray.js?v=20261204a"></script>
+<script src="/static/emoji_tray.js?v=20261219c"></script>
 <script src="/static/sticky_prompt.js?v=20261208a"></script>
 <script src="/static/bg_tasks_dock.js?v=20261208c"></script>
 </body>

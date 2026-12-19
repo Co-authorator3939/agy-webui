@@ -332,6 +332,93 @@ def check_allow_host_validation() -> tuple[bool, str]:
     return True, f"Validated {len(valid_cases)} valid + {len(invalid_cases)} rejected host cases & loopback default"
 
 
+def check_acp_cli_flags() -> tuple[bool, str]:
+    """Validate AGY v1.6.0+ ACP extra-dir sanitization and flag detection safety."""
+    import server as srv  # noqa: PLC0415
+    import acp_pool  # noqa: PLC0415
+
+    got = srv.AcpBridge._sanitize_extra_dirs('  "/tmp/a"\n/tmp/b\n/tmp/a\n\nbad\x00path\n')
+    if got != ["/tmp/a", "/tmp/b"]:
+        return False, f"unexpected _sanitize_extra_dirs string result: {got}"
+    capped = srv.AcpBridge._sanitize_extra_dirs([f"/dir/{i}" for i in range(12)])
+    if len(capped) != 8:
+        return False, f"expected max 8 extra dirs, got {len(capped)}"
+    empty_flags = acp_pool.detect_acp_flags("")
+    if empty_flags != frozenset():
+        return False, f"empty binary should yield empty flags, got {empty_flags}"
+    return True, "Validated _sanitize_extra_dirs dedup/cap/ctrl-char rejection & detect_acp_flags safety"
+
+
+def check_claude_code_engine() -> tuple[bool, str]:
+    """Validate Claude Code workbench engine safety, env hygiene, peek_only quota, and CRUD."""
+    import os  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    import claude_code_engine as cce  # noqa: PLC0415
+
+    # 1. Env allowlist excludes secrets/nested guard
+    prev_tok = os.environ.get("AGY_DISCORD_BOT_TOKEN")
+    prev_cc = os.environ.get("CLAUDECODE")
+    try:
+        os.environ["AGY_DISCORD_BOT_TOKEN"] = "dummy-test-value"
+        os.environ["CLAUDECODE"] = "1"
+        child_env = cce._build_claude_env()
+        if "AGY_DISCORD_BOT_TOKEN" in child_env or "CLAUDECODE" in child_env:
+            return False, "excluded env vars leaked into _build_claude_env()"
+    finally:
+        if prev_tok is None:
+            os.environ.pop("AGY_DISCORD_BOT_TOKEN", None)
+        else:
+            os.environ["AGY_DISCORD_BOT_TOKEN"] = prev_tok
+        if prev_cc is None:
+            os.environ.pop("CLAUDECODE", None)
+        else:
+            os.environ["CLAUDECODE"] = prev_cc
+
+    # 2. Session CRUD + flag-injection defense + peek_only non-blocking quota
+    with tempfile.TemporaryDirectory(prefix="agy_claude_smoke_") as td:
+        eng = cce.ClaudeCodeEngine(Path(td), claude_projects_dir=Path(td) / "no_cli_projects")
+        t0 = time.perf_counter()
+        q_peek = eng.get_quota(force=False, peek_only=True)
+        dt_ms = (time.perf_counter() - t0) * 1000
+        if q_peek.get("loading") or dt_ms > 200:
+            return False, f"peek_only quota should not spawn/block (loading={q_peek.get('loading')}, {dt_ms:.1f}ms)"
+
+        sess = eng.create_session(title="Smoke Test", model="sonnet")
+        sid = sess["sessionId"]
+        if not cce.is_claude_session_id(sid):
+            return False, f"invalid generated sessionId: {sid}"
+        # Path traversal rejection
+        try:
+            eng._session_path("claude_../escape")
+            return False, "path traversal sessionId was not rejected"
+        except ValueError:
+            pass
+        # Flag-injection claudeSessionId defense + bypassPermissions opt-in guard
+        bad_cmd = eng._build_command(
+            "claude",
+            {"claudeSessionId": "--dangerously-skip-permissions", "started": True, "permissionMode": "bypassPermissions"},
+        )
+        if "--dangerously-skip-permissions" in bad_cmd or "--resume" in bad_cmd:
+            return False, f"unsafe claudeSessionId leaked into command: {bad_cmd}"
+        if "bypassPermissions" in bad_cmd and os.environ.get("AGY_CLAUDE_ALLOW_BYPASS") != "1":
+            return False, f"bypassPermissions allowed without opt-in env var: {bad_cmd}"
+
+        eng.rename_session(sid, "Renamed Smoke")
+        listed = eng.list_sessions()
+        if not listed or listed[0]["title"] != "Renamed Smoke":
+            return False, f"rename/list mismatch: {listed}"
+        eng.delete_session(sid)
+        if eng.get_session(sid) is not None:
+            return False, "deleted session still readable"
+
+    # 3. OAuth bucket parser bounds check
+    buckets = cce._parse_oauth_usage_buckets({"five_hour": {"utilization": 35.5, "resets_at": "2026-12-19T12:00:00Z"}})
+    if len(buckets) != 1 or buckets[0]["remainingPct"] != 64.5:
+        return False, f"unexpected quota buckets: {buckets}"
+
+    return True, "Validated ClaudeCodeEngine env hygiene, path/flag injection guards, peek_only SWR & CRUD"
+
+
 def main() -> int:
     checks = [
         ("1. py_compile", check_py_compile),
@@ -341,6 +428,8 @@ def main() -> int:
         ("5. win10_emojis", check_win10_emojis),
         ("6. source_privacy", check_source_privacy),
         ("7. allow_host_check", check_allow_host_validation),
+        ("8. acp_cli_flags", check_acp_cli_flags),
+        ("9. claude_code_engine", check_claude_code_engine),
     ]
     t_all = time.perf_counter()
     failed = 0

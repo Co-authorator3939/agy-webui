@@ -250,12 +250,15 @@
     const isCat = theme === "cat_studio";
     document.body.classList.toggle("theme-cat-studio", isCat);
     document.body.classList.toggle("theme-neutral", !isCat);
-    document.title = isCat
-      ? "AGY WebUI · AI 助手指揮艦橋 × 數據星象工作台"
-      : "AGY WebUI · Antigravity CLI 工作台";
+    const isClaudeWb = typeof window.getWorkbenchMode === "function" && window.getWorkbenchMode() === "claude";
+    if (!isClaudeWb) {
+      document.title = isCat
+        ? "AGY WebUI · AI 助手指揮艦橋 × 數據星象工作台"
+        : "AGY WebUI · Antigravity CLI 工作台";
 
-    const brandTitle = $id("brandTitleText");
-    if (brandTitle) brandTitle.textContent = isCat ? "AGY 指揮艦橋" : "AGY 工作台";
+      const brandTitle = $id("brandTitleText");
+      if (brandTitle) brandTitle.textContent = isCat ? "AGY 指揮艦橋" : "AGY 工作台";
+    }
 
     setTabLabel("memory", isCat ? "🌌 記憶星海" : "🌌 記憶庫");
     setTabLabel("personas", isCat ? "🎭 靈魂檔案館" : "🎭 角色檔案");
@@ -630,6 +633,19 @@
       ]);
       const ov = String(setRes?.settings?.autoCompactOverride || "").trim().toUpperCase();
       if (hintEl) hintEl.textContent = ov ? `目前設定：${ov}` : "跟隨模型預設";
+      const sbChk = $id("uisAcpSandboxChk");
+      const dirsEl = $id("uisAcpExtraDirs");
+      const rtHint = $id("uisAcpRuntimeHint");
+      const sbOn = Boolean(setRes?.settings?.acpSandbox);
+      const extraDirs = Array.isArray(setRes?.settings?.acpExtraDirs) ? setRes.settings.acpExtraDirs : [];
+      if (sbChk) sbChk.checked = sbOn;
+      if (dirsEl) dirsEl.value = extraDirs.join("\n");
+      if (rtHint) {
+        const parts = [];
+        if (sbOn) parts.push("沙盒開啟");
+        if (extraDirs.length) parts.push(`+${extraDirs.length} 資料夾`);
+        rtHint.textContent = parts.length ? parts.join(" · ") : "標準模式";
+      }
       if (presetSel) {
         const known = ["", "70%", "80%", "85%", "300K", "400K"];
         if (known.includes(ov)) {
@@ -1031,6 +1047,36 @@
         const res = await window.api("/api/settings", { autoCompactOverride: rawVal });
         const saved = String(res?.settings?.autoCompactOverride || "");
         if (hintEl) hintEl.textContent = saved ? `目前設定：${saved}（重啟 ACP 後套用）` : "跟隨模型預設";
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = "✓ 已儲存";
+          setTimeout(() => { btn.textContent = orig; }, 1300);
+        }
+      } catch (err) {
+        alert("儲存失敗：" + err.message);
+      }
+    });
+    $id("uisAcpRuntimeSaveBtn")?.addEventListener("click", async () => {
+      const sbChk = $id("uisAcpSandboxChk");
+      const dirsEl = $id("uisAcpExtraDirs");
+      const rtHint = $id("uisAcpRuntimeHint");
+      const btn = $id("uisAcpRuntimeSaveBtn");
+      const acpSandbox = Boolean(sbChk?.checked);
+      const acpExtraDirs = String(dirsEl?.value || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      try {
+        const res = await window.api("/api/settings", { acpSandbox, acpExtraDirs });
+        const savedSb = Boolean(res?.settings?.acpSandbox);
+        const savedDirs = Array.isArray(res?.settings?.acpExtraDirs) ? res.settings.acpExtraDirs : [];
+        if (dirsEl) dirsEl.value = savedDirs.join("\n");
+        if (rtHint) {
+          const parts = [];
+          if (savedSb) parts.push("沙盒開啟");
+          if (savedDirs.length) parts.push(`+${savedDirs.length} 資料夾`);
+          rtHint.textContent = parts.length ? `${parts.join(" · ")}（重啟 ACP 後套用）` : "標準模式";
+        }
         if (btn) {
           const orig = btn.textContent;
           btn.textContent = "✓ 已儲存";

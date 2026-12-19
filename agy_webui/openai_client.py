@@ -1520,9 +1520,29 @@ class LocalOpenAIEngine:
         self._spill_root = data_dir / "tmp_media" / "_tool_spills"
         self._research_root = data_dir / "research"
         self._scheduler: Any = None
+        self._turn_complete_hook: Callable[..., None] | None = None
 
     def set_scheduler(self, scheduler: Any) -> None:
         self._scheduler = scheduler
+
+    def set_turn_complete_hook(self, hook: Callable[..., None] | None) -> None:
+        self._turn_complete_hook = hook
+
+    def _notify_turn_complete(
+        self,
+        session_id: str,
+        turn_text: str,
+        *,
+        ok: bool = True,
+        error: str = "",
+    ) -> None:
+        hook = self._turn_complete_hook
+        if hook is None:
+            return
+        try:
+            hook(session_id, turn_text, ok=ok, error=error)
+        except Exception:
+            pass
 
     def _default_config(self) -> dict[str, Any]:
         from paths_config import get_local_llm_base_url
@@ -4959,6 +4979,12 @@ class LocalOpenAIEngine:
                 done_payload["guardrails"] = list(guardrail_events)
             self._broadcast("prompt_done", done_payload)
             self._broadcast("context_update", self.get_context(session_id))
+            self._notify_turn_complete(
+                session_id,
+                (pure_final_text or final_text or "").strip(),
+                ok=not interrupted,
+                error="本地對話回合已中斷" if interrupted else "",
+            )
             tool_tag = f" · 🔧 {len(all_tools)}工具" if all_tools else ""
             self._broadcast(
                 "acp_log",
@@ -4975,6 +5001,7 @@ class LocalOpenAIEngine:
                 "prompt_error",
                 {"sessionId": session_id, "error": f"本地模型呼叫失敗：{exc}", "isLocal": True},
             )
+            self._notify_turn_complete(session_id, "", ok=False, error=f"本地模型呼叫失敗：{exc}")
         finally:
             self._finish_turn(session_id)
 

@@ -1035,6 +1035,14 @@ body.mod-off-chatrooms.mod-off-personas .memory-layout.side-collapsed .sf-hud-to
 body.workbench-claude .agy-only-dock { display: none !important; }
 body.workbench-claude .claude-only-dock { display: flex !important; }
 
+.sidebar > .row #newSessBtn,
+.sidebar > .row #newLocalSessBtn,
+.sidebar > .row #workbenchSwitchBtn,
+.sidebar > .row #refreshSessBtn {
+  white-space: nowrap;
+  padding: 6px 8px;
+  font-size: 12px;
+}
 .wb-switch-btn {
   border-color: rgba(217, 119, 87, 0.45) !important;
   color: #fdba74 !important;

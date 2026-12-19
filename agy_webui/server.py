@@ -38,7 +38,7 @@ from memory_engine import MemoryEngine  # noqa: E402
 from persona_engine import PersonaEngine  # noqa: E402
 from scheduler import TaskScheduler  # noqa: E402
 from analytics_engine import AnalyticsEngine, is_200k_model, normalize_acp_model_id  # noqa: E402
-from acp_pool import AcpWorker  # noqa: E402
+from acp_pool import AcpWorker, _build_child_env  # noqa: E402
 from openai_client import LocalOpenAIEngine, is_local_session_id  # noqa: E402
 from claude_code_engine import ClaudeCodeEngine, is_claude_session_id  # noqa: E402
 from gemini_api import GeminiApiEngine  # noqa: E402
@@ -222,9 +222,10 @@ class AcpBridge:
             local_llm=self.local_llm,
             gemini_api=self.gemini_api,
             personas=self.personas,
-            submit_acp_fn=self.submit_prompt,
+            submit_acp_fn=self._submit_discord_session_prompt,
             list_sessions_fn=self._list_bindable_sessions,
         )
+        self.local_llm.set_turn_complete_hook(self.discord.on_acp_turn_complete)
         self.settings_lock = threading.Lock()
         self.settings_path = self.data_dir / "webui_settings.json"
         self.reactions_lock = threading.Lock()
@@ -242,23 +243,87 @@ class AcpBridge:
         self.proposal_counter = itertools.count(1)
         self.last_auto_compact_at: dict[str, float] = {}
 
+    def _submit_discord_session_prompt(
+        self,
+        session_id: str,
+        blocks: list[dict[str, Any]],
+        *,
+        mode: str = "queue",
+        inject_memory: bool = False,
+        is_user_turn: bool = True,
+        allow_global_requeue: bool = True,
+    ) -> dict[str, Any]:
+        if is_local_session_id(session_id):
+            return self.local_llm.submit_prompt(
+                session_id,
+                blocks,
+                inject_memory=inject_memory,
+                cwd=self.default_cwd,
+            )
+        return self.submit_prompt(
+            session_id,
+            blocks,
+            mode=mode,
+            inject_memory=inject_memory,
+            is_user_turn=is_user_turn,
+            allow_global_requeue=allow_global_requeue,
+        )
+
     def _list_bindable_sessions(self) -> list[dict[str, Any]]:
         try:
-            tree = self.sessions_store.list_tree(self.default_cwd)
             out: list[dict[str, Any]] = []
             seen: set[str] = set()
-            for item in tree.get("pinned") or []:
-                sid = str((item or {}).get("sessionId") or "")
-                if sid and sid not in seen:
-                    seen.add(sid)
-                    out.append({"sessionId": sid, "title": str(item.get("title") or sid[:12])})
-            for grp in tree.get("groups") or []:
-                for item in (grp or {}).get("sessions") or []:
+            # 1. Local OpenAI v1 (0-quota) sessions first
+            try:
+                for item in self.local_llm.list_sessions() or []:
                     sid = str((item or {}).get("sessionId") or "")
                     if sid and sid not in seen:
                         seen.add(sid)
-                        out.append({"sessionId": sid, "title": str(item.get("title") or sid[:12])})
-            return out[:50]
+                        out.append(
+                            {
+                                "sessionId": sid,
+                                "title": str(item.get("title") or sid[:12]),
+                                "kind": "local",
+                                "modelLabel": str(item.get("model") or "本地模型"),
+                            }
+                        )
+            except Exception:
+                pass
+            # 2. Pinned & recent cloud AGY sessions
+            try:
+                tree = self.sessions_store.list_tree(
+                    [],
+                    default_cwd=self.default_cwd,
+                    cat_rooms=self.personas.get_cat_rooms(),
+                )
+                for item in tree.get("pinned") or []:
+                    sid = str((item or {}).get("sessionId") or "")
+                    if sid and sid not in seen:
+                        seen.add(sid)
+                        out.append(
+                            {
+                                "sessionId": sid,
+                                "title": str(item.get("title") or sid[:12]),
+                                "kind": "pinned",
+                                "modelLabel": str(item.get("modelLabel") or ""),
+                            }
+                        )
+                for grp in tree.get("groups") or []:
+                    for item in (grp or {}).get("sessions") or []:
+                        sid = str((item or {}).get("sessionId") or "")
+                        if sid and sid not in seen:
+                            seen.add(sid)
+                            out.append(
+                                {
+                                    "sessionId": sid,
+                                    "title": str(item.get("title") or sid[:12]),
+                                    "kind": "cloud",
+                                    "modelLabel": str(item.get("modelLabel") or ""),
+                                }
+                            )
+            except Exception:
+                pass
+            return out[:60]
         except Exception:
             return []
 
@@ -1269,6 +1334,8 @@ class AcpBridge:
             "autoCompactFloor": 220_000,
             "compactCooldownSec": 600,
             "autoCompactOverride": "",  # e.g. "80%", "75%", "400K", or "" (model default)
+            "acpSandbox": False,  # AGY CLI v1.6.0+ `--sandbox`
+            "acpExtraDirs": [],  # AGY CLI v1.6.0+ repeatable `--add-dir`
         }
         if not self.settings_path.is_file():
             return default
@@ -1286,6 +1353,8 @@ class AcpBridge:
                 merged["autoCompactFloor"] = max(100_000, min(420_000, int(raw.get("autoCompactFloor", 220_000))))
                 merged["compactCooldownSec"] = max(60, min(3600, int(raw.get("compactCooldownSec", 600))))
                 merged["autoCompactOverride"] = self._sanitize_compact_override(raw.get("autoCompactOverride", ""))
+                merged["acpSandbox"] = bool(raw.get("acpSandbox", False))
+                merged["acpExtraDirs"] = self._sanitize_extra_dirs(raw.get("acpExtraDirs", []))
                 return merged
         except Exception:
             pass
@@ -1305,6 +1374,29 @@ class AcpBridge:
         if re.match(r"^(?:[3-9]\d%|\d+(?:\.\d+)?[KM]|\d{5,7})$", s):
             return s
         return ""
+
+    @staticmethod
+    def _sanitize_extra_dirs(val: Any) -> list[str]:
+        items: list[str] = []
+        if isinstance(val, str):
+            raw_list = [ln for ln in re.split(r"[\r\n]+", val)]
+        elif isinstance(val, (list, tuple)):
+            raw_list = [str(x or "") for x in val]
+        else:
+            return []
+        seen: set[str] = set()
+        for entry in raw_list:
+            s = entry.strip().strip("\"'")
+            if not s or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+                continue
+            key = s.lower() if os.name == "nt" else s
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(s[:500])
+            if len(items) >= 8:
+                break
+        return items
 
     def list_shared_skills(self) -> dict[str, Any]:
         """Read-only inventory of cross-tool (~/.agents/skills), personal, and workspace skills."""
@@ -1395,6 +1487,10 @@ class AcpBridge:
                 self.settings["autoCompactFloor"] = max(100_000, min(450_000, int(patch["autoCompactFloor"])))
             if "autoCompactOverride" in patch:
                 self.settings["autoCompactOverride"] = self._sanitize_compact_override(patch["autoCompactOverride"])
+            if "acpSandbox" in patch:
+                self.settings["acpSandbox"] = bool(patch["acpSandbox"])
+            if "acpExtraDirs" in patch:
+                self.settings["acpExtraDirs"] = self._sanitize_extra_dirs(patch["acpExtraDirs"])
             self._save_settings_locked()
             snap = dict(self.settings)
             turned_on_auto_approve = (not prev_aa) and snap["autoApprove"]
@@ -2968,7 +3064,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
             "auth": bridge.get_auth_state(),
             "localProvider": bridge.local_llm.get_cached_status(),
             "claudeProvider": bridge.claude_code.get_cached_status(),
-            "claudeQuota": bridge.claude_code.get_quota(force=False),
+            "claudeQuota": bridge.claude_code.get_quota(force=False, peek_only=True),
             "claudeDefaultConfig": bridge.claude_code.build_config_options(None),
             "init": bridge.init_result,
         }
@@ -4129,51 +4225,151 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                     return
 
                 if parsed.path == "/api/local/explain":
+                    mode = str(body.get("mode") or "explain").strip().lower()
                     raw_text = str(body.get("text") or "").strip()[:4000]
-                    if not raw_text:
+                    question = str(body.get("question") or "").strip()[:1000]
+                    source = str(body.get("source") or "").strip()[:80]
+                    chat_context = str(body.get("context") or "").strip()[:4500]
+                    engine_req = str(body.get("engine") or "auto").strip().lower()
+                    if engine_req not in ("auto", "local", "cloud"):
+                        engine_req = "auto"
+
+                    if mode == "btw":
+                        if not question:
+                            self._send_json({"ok": False, "error": "請輸入要側問的問題"}, status=400)
+                            return
+                    elif not raw_text:
                         self._send_json({"ok": False, "error": "請先反白選取文字"}, status=400)
                         return
-                    mode = str(body.get("mode") or "explain").strip().lower()
-                    question = str(body.get("question") or "").strip()[:600]
-                    source = str(body.get("source") or "").strip()[:80]
+
                     st = bridge.local_llm.get_cached_status()
                     if not st.get("enabled", True) or not st.get("online", False):
                         st = bridge.local_llm.probe_status(force=False)
-                    if not st.get("enabled", True) or not st.get("online", False):
-                        self._send_json(
-                            {
-                                "ok": False,
-                                "offline": True,
-                                "error": "本地 Strata 未連線（0 額度保護：不自動轉扣雲端額度）",
-                            }
+                    local_online = bool(st.get("enabled", True) and st.get("online", False))
+
+                    use_cloud = False
+                    fallback_used = False
+                    if engine_req == "cloud":
+                        use_cloud = True
+                    elif engine_req == "local":
+                        if not local_online:
+                            self._send_json(
+                                {
+                                    "ok": False,
+                                    "offline": True,
+                                    "localOnline": False,
+                                    "error": "本地模型未連線（目前鎖定僅本地；可切到「自動」或「雲端」繼續問）",
+                                }
+                            )
+                            return
+                    else:  # auto: local-first, fallback to cloud only when no local model is online
+                        if not local_online:
+                            use_cloud = True
+                            fallback_used = True
+
+                    if mode == "btw":
+                        sys_prompt = (
+                            "你是友善精練的繁體中文（台灣用語）側問（/btw）小幫手。"
+                            "這是主線對話之外的一次性旁枝快問，不需呼叫工具、不會修改檔案，請直接切中要點給出清楚、白話的回答（視複雜度 2-8 句，避免冗長前言）。\n"
+                            "【查證標記規則】回答完畢後，請在最後一行單獨加上一行標記：\n"
+                            "- 若內容包含你不確定、推測、近期新出現、冷門縮寫、專案/產品專名或缺乏明確出處的詞彙，請輸出：`[SEARCH_HINTS: 關鍵詞1 | 關鍵詞2]`（最多 2 組適合網路查證的精準詞）。\n"
+                            "- 若所有內容皆已明確無需上網查證，請輸出：`[SEARCH_HINTS: NONE]`。"
                         )
-                        return
-                    sys_prompt = (
-                        "你是友善精練的繁體中文（台灣用語）技術與語言解說小幫手。"
-                        "針對使用者反白的片段直接給出清晰、白話、抓重點的回答，控制在 3-6 句內，避免冗長前言。\n"
-                        "【查證標記規則】回答完畢後，請在最後一行單獨加上一行標記：\n"
-                        "- 若內容包含你不確定、推測、近期新出現、冷門縮寫、專案/產品專名或缺乏明確出處的詞彙，請輸出：`[SEARCH_HINTS: 關鍵詞1 | 關鍵詞2]`（最多 2 組適合網路查證的精準詞）。\n"
-                        "- 若所有內容皆已明確無需上網查證，請輸出：`[SEARCH_HINTS: NONE]`。"
-                    )
-                    src_line = f"（來源：{source}）\n" if source else ""
-                    if mode == "translate":
-                        task_line = "請把下面這段文字流暢翻譯成自然繁體中文（保留專有名詞原文於括號內）："
-                    elif mode == "terms":
-                        task_line = "請條列解釋下面這段文字裡的關鍵專有名詞、縮寫或技術概念（每點 1 句白話）："
-                    elif mode == "custom" and question:
-                        task_line = f"針對下面這段文字，請回答使用者的問題：{question}"
+                        ctx_block = f"【目前主線對話最近脈絡（僅供參考）】\n{chat_context}\n\n" if chat_context else ""
+                        user_prompt = f"{ctx_block}【使用者 /btw 側問】\n{question}"
                     else:
-                        task_line = "請用最白話的方式解釋下面這段文字的意思與重點："
-                    user_prompt = f"{task_line}\n{src_line}```\n{raw_text}\n```"
-                    try:
-                        ans, meta = bridge.local_llm.complete(
-                            user_prompt,
-                            system=sys_prompt,
-                            temperature=0.3,
-                            max_tokens=1024,
-                            reasoning_effort="off",
-                            timeout=45.0,
+                        sys_prompt = (
+                            "你是友善精練的繁體中文（台灣用語）技術與語言解說小幫手。"
+                            "針對使用者反白的片段直接給出清晰、白話、抓重點的回答，控制在 3-6 句內，避免冗長前言。\n"
+                            "【查證標記規則】回答完畢後，請在最後一行單獨加上一行標記：\n"
+                            "- 若內容包含你不確定、推測、近期新出現、冷門縮寫、專案/產品專名或缺乏明確出處的詞彙，請輸出：`[SEARCH_HINTS: 關鍵詞1 | 關鍵詞2]`（最多 2 組適合網路查證的精準詞）。\n"
+                            "- 若所有內容皆已明確無需上網查證，請輸出：`[SEARCH_HINTS: NONE]`。"
                         )
+                        src_line = f"（來源：{source}）\n" if source else ""
+                        if mode == "translate":
+                            task_line = "請把下面這段文字流暢翻譯成自然繁體中文（保留專有名詞原文於括號內）："
+                        elif mode == "terms":
+                            task_line = "請條列解釋下面這段文字裡的關鍵專有名詞、縮寫或技術概念（每點 1 句白話）："
+                        elif mode == "custom" and question:
+                            task_line = f"針對下面這段文字，請回答使用者的問題：{question}"
+                        else:
+                            task_line = "請用最白話的方式解釋下面這段文字的意思與重點："
+                        user_prompt = f"{task_line}\n{src_line}```\n{raw_text}\n```"
+
+                    try:
+                        if use_cloud:
+                            t0_cloud = time.monotonic()
+                            gapi_cfg = bridge.gemini_api.get_config(mask_key=True)
+                            gapi_ping_ok = bool(((gapi_cfg.get("lastTest") or {}).get("ping") or {}).get("ok"))
+                            cloud_done = False
+                            if bridge.gemini_api.is_ready() and gapi_ping_ok:
+                                try:
+                                    ans, meta = bridge.gemini_api.complete(
+                                        user_prompt,
+                                        system=sys_prompt,
+                                        temperature=0.3,
+                                        max_tokens=1024,
+                                        thinking_budget=0,
+                                        timeout=15.0,
+                                    )
+                                    meta = {
+                                        "model": str(meta.get("model") or "gemini-api"),
+                                        "tps": 0,
+                                        "elapsedSec": round(time.monotonic() - t0_cloud, 2),
+                                        "backend": "cloud",
+                                    }
+                                    cloud_done = True
+                                except Exception:
+                                    cloud_done = False
+                            if not cloud_done:
+                                agy_bin = bridge._find_agy()
+                                full_prompt = f"{sys_prompt}\n\n{user_prompt}"
+                                try:
+                                    proc = subprocess.run(
+                                        [
+                                            agy_bin,
+                                            "--disable-slash-commands",
+                                            "--output-format",
+                                            "text",
+                                            f"--print={full_prompt}",
+                                        ],
+                                        stdin=subprocess.DEVNULL,
+                                        capture_output=True,
+                                        text=True,
+                                        encoding="utf-8",
+                                        errors="replace",
+                                        timeout=65.0,
+                                        cwd=bridge.default_cwd or str(HERE.parent),
+                                        env=_build_child_env(),
+                                        **bridge._popen_kwargs(),
+                                    )
+                                except subprocess.TimeoutExpired:
+                                    raise RuntimeError("雲端側問回應逾時（65 秒），請稍後再試或切回「自動（本地優先）」")
+                                if proc.returncode != 0:
+                                    err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
+                                    raise RuntimeError(err_tail or f"agy --print exit {proc.returncode}")
+                                ans = (proc.stdout or "").strip()
+                                meta = {
+                                    "model": "agy-cli",
+                                    "tps": 0,
+                                    "elapsedSec": round(time.monotonic() - t0_cloud, 2),
+                                    "backend": "cloud",
+                                }
+                        else:
+                            ans, meta = bridge.local_llm.complete(
+                                user_prompt,
+                                system=sys_prompt,
+                                temperature=0.3,
+                                max_tokens=1024,
+                                reasoning_effort="off",
+                                timeout=45.0,
+                            )
+                            meta = {
+                                "model": meta.get("model") or "",
+                                "tps": meta.get("tps") or 0,
+                                "elapsedSec": meta.get("elapsedSec") or 0,
+                                "backend": "local",
+                            }
                         raw_ans = ans.strip()
                         search_hints: list[str] = []
                         hint_match = re.search(
@@ -4197,9 +4393,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                         )
                         has_hedging = bool(uncertain_re.search(clean_ans))
                         if has_hedging and not search_hints:
-                            # Extract salient technical terms / uppercase acronyms from snippet or bold items
                             cand_terms = re.findall(r"\*\*([A-Za-z0-9_.\- /]{2,40})\*\*", clean_ans)
-                            if not cand_terms:
+                            if not cand_terms and raw_text:
                                 cand_terms = re.findall(r"\b[A-Z][A-Za-z0-9]{2,20}\b", raw_text)
                             for c in cand_terms:
                                 c = c.strip()
@@ -4207,22 +4402,23 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                                     search_hints.append(c[:80])
                                 if len(search_hints) >= 2:
                                     break
-                        needs_verify = bool(search_hints) or has_hedging
+                        # Only auto-trigger local 0-quota web verification when local LLM is online
+                        needs_verify = bool(local_online and (search_hints or has_hedging))
                         self._send_json(
                             {
                                 "ok": True,
                                 "answer": clean_ans,
                                 "needsVerify": needs_verify,
                                 "searchHints": search_hints,
-                                "meta": {
-                                    "model": meta.get("model") or "",
-                                    "tps": meta.get("tps") or 0,
-                                    "elapsedSec": meta.get("elapsedSec") or 0,
-                                },
+                                "backend": "cloud" if use_cloud else "local",
+                                "fallbackUsed": fallback_used,
+                                "localOnline": local_online,
+                                "meta": meta,
                             }
                         )
                     except Exception as exc:
-                        self._send_json({"ok": False, "error": f"本地 Strata 回覆失敗：{exc}"})
+                        lbl = "雲端側問" if use_cloud else "本地模型"
+                        self._send_json({"ok": False, "error": f"{lbl}回覆失敗：{exc}"})
                     return
 
                 if parsed.path == "/api/local/explain/verify":

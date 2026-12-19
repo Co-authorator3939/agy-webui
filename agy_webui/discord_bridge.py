@@ -3963,17 +3963,21 @@ class DiscordBridgeEngine:
             self._emit_update()
             return
 
-        # ACP engine strictly requires Owner to protect local host tools
-        if should_trigger and cfg["engine"] == "acp" and not is_owner:
+        # Cloud ACP engine strictly requires Owner to protect local CLI/host tools;
+        # bound local sessions follow accessMode + owner/allowlist rules.
+        bound_sid = str(cfg.get("acpSessionId") or "").strip()
+        is_local_bound = cfg["engine"] == "acp" and bound_sid.startswith("local_")
+        is_cloud_acp = cfg["engine"] == "acp" and not is_local_bound
+        if should_trigger and is_cloud_acp and not is_owner:
             self._bump_stat("blocked")
-            self._record_event("blocked", channel_name, display_name, "ACP 模式僅限所有者觸發")
+            self._record_event("blocked", channel_name, display_name, "雲端 ACP 綁定模式僅限所有者觸發")
             self._emit_update()
             return
 
         if not should_trigger:
             # Store in TTL-bounded per-channel ring buffer for future mention context
-            # Isolate non-owner messages from polluting owner ring buffer in allowlist_only / ACP modes
-            if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and cfg["engine"] != "acp")):
+            # Isolate non-owner messages from polluting owner ring buffer in allowlist_only / cloud ACP modes
+            if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and not is_cloud_acp)):
                 with self._lock:
                     dq = self._ring_buf.setdefault(channel_id, collections.deque(maxlen=cfg["ringMax"]))
                     dq.append(entry)
@@ -3995,7 +3999,7 @@ class DiscordBridgeEngine:
                 )
                 entry["contextListen"] = ctx_meta
                 if not passed:
-                    if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and cfg["engine"] != "acp")):
+                    if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and not is_cloud_acp)):
                         with self._lock:
                             dq = self._ring_buf.setdefault(channel_id, collections.deque(maxlen=cfg["ringMax"]))
                             dq.append(entry)
@@ -4015,7 +4019,7 @@ class DiscordBridgeEngine:
                 )
                 entry["listenScore"] = score
                 if not passed:
-                    if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and cfg["engine"] != "acp")):
+                    if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and not is_cloud_acp)):
                         with self._lock:
                             dq = self._ring_buf.setdefault(channel_id, collections.deque(maxlen=cfg["ringMax"]))
                             dq.append(entry)
@@ -5110,16 +5114,21 @@ class DiscordBridgeEngine:
         )
 
     def on_acp_turn_complete(self, session_id: str, turn_text: str, *, ok: bool = True, error: str = "") -> None:
-        """Hook called by AcpWorker when an ACP prompt turn finishes."""
+        """Hook called by AcpWorker or LocalOpenAIEngine when a bound session prompt turn finishes."""
+        waiter: tuple[threading.Event, dict[str, Any]] | None = None
         with self._acp_wait_lock:
-            waiters = self._acp_waiters.pop(session_id, None)
-        if not waiters:
+            lst = self._acp_waiters.get(session_id)
+            if lst:
+                waiter = lst.pop(0)
+                if not lst:
+                    self._acp_waiters.pop(session_id, None)
+        if not waiter:
             return
-        for evt, res in waiters:
-            res["ok"] = ok
-            res["text"] = str(turn_text or "")
-            res["error"] = str(error or "")
-            evt.set()
+        evt, res = waiter
+        res["ok"] = ok
+        res["text"] = str(turn_text or "")
+        res["error"] = str(error or "")
+        evt.set()
 
     def _run_acp_reply(
         self,
@@ -5128,10 +5137,10 @@ class DiscordBridgeEngine:
         images: list[dict[str, str]],
     ) -> str:
         if self._submit_acp_fn is None:
-            raise RuntimeError("AGY ACP 橋接尚未就緒")
+            raise RuntimeError("AGY Session 橋接尚未就緒")
         sid = str(cfg.get("acpSessionId") or "").strip()
         if not sid:
-            raise RuntimeError("請先在設定面板選擇要綁定的 AGY 對話 (Session)")
+            raise RuntimeError("請先在設定面板選擇要綁定的目標對話 (Session)")
 
         blocks: list[dict[str, Any]] = [
             {
@@ -5195,12 +5204,14 @@ class DiscordBridgeEngine:
         sessions_list: list[dict[str, str]] = []
         if self._list_sessions_fn is not None:
             try:
-                for s in (self._list_sessions_fn() or [])[:40]:
+                for s in (self._list_sessions_fn() or [])[:60]:
                     if isinstance(s, dict) and s.get("sessionId"):
                         sessions_list.append(
                             {
                                 "id": str(s["sessionId"]),
                                 "title": str(s.get("title") or s["sessionId"][:12])[:60],
+                                "kind": str(s.get("kind") or ("local" if str(s["sessionId"]).startswith("local_") else "cloud")),
+                                "modelLabel": str(s.get("modelLabel") or "")[:40],
                             }
                         )
             except Exception:
