@@ -28,6 +28,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from security_utils import is_private_or_local_host as _sec_is_private_or_local_host
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
@@ -894,26 +896,7 @@ def format_search_results(res: dict[str, Any]) -> str:
 
 
 def _is_private_or_local_host(hostname: str) -> tuple[bool, str]:
-    host = (hostname or "").strip().lower().rstrip(".")
-    if not host or host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".local"):
-        return True, "禁止存取本機或 .local 內網主機"
-    try:
-        ip_obj = ipaddress.ip_address(host)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-            return True, f"禁止存取私網或保留 IP：{host}"
-        return False, ""
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, None)
-        for info in infos:
-            addr = info[4][0]
-            ip_obj = ipaddress.ip_address(addr.split("%")[0])
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-                return True, f"網域解析至私網/本機 IP（{addr}），已基於安全規則阻擋"
-    except socket.gaierror as exc:
-        return True, f"無法解析網域 {host}：{exc}"
-    return False, ""
+    return _sec_is_private_or_local_host(hostname, resolve_dns=True)
 
 
 class _CleanTextExtractor(HTMLParser):

@@ -22,6 +22,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import build_safe_child_env
+
+_VIDEO_PACK_SEM = threading.Semaphore(2)
+
 CAT_ORDER = ("4h", "4n", "4c", "strata")
 CAT_RANK = {cid: idx for idx, cid in enumerate(CAT_ORDER)}
 
@@ -2301,14 +2305,16 @@ class ChatroomsEngine:
             if not (ov_path.is_file() and meta_path.is_file()):
                 import media_prep
 
-                media_prep.make_video_pack(
-                    video_path,
-                    cache_dir,
-                    run_triage=False,
-                    run_asr=True,
-                    asr_model="auto",
-                    run_txt2png=False,
-                )
+                with _VIDEO_PACK_SEM:
+                    if not (ov_path.is_file() and meta_path.is_file()):
+                        media_prep.make_video_pack(
+                            video_path,
+                            cache_dir,
+                            run_triage=False,
+                            run_asr=True,
+                            asr_model="auto",
+                            run_txt2png=False,
+                        )
 
             if not ov_path.is_file():
                 return None
@@ -2386,11 +2392,9 @@ class ChatroomsEngine:
                     seen_vids.add(key)
                     vid_candidates.append((fpath, str(att.get("name") or fname)))
             # Also detect local video paths pasted directly in recent messages (up to 2),
-            # strictly constrained to allowed media/upload/workspace directories.
+            # strictly scoped to THIS room's own media directory (prevent cross-room or workspace capture).
             allowed_video_roots = [
-                self.media_root.resolve(),
-                (self.data_dir / "uploads").resolve(),
-                self.data_dir.parent.parent.resolve(),
+                (self.media_root / room_id).resolve(),
             ]
             body_txt = str(m.get("text") or "")
             for match in VIDEO_PATH_RE.finditer(body_txt):
@@ -2739,6 +2743,7 @@ class ChatroomsEngine:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
+                    env=build_safe_child_env(),
                     **_popen_kwargs(),
                 )
                 run_state["proc"] = proc

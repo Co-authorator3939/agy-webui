@@ -38,6 +38,25 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from security_utils import build_safe_child_env, is_ffmpeg_playlist_smuggling  # noqa: E402
+
+_MAX_PDF_DECOMP_BYTES = 32 * 1024 * 1024  # 32 MB decompressed PDF stream safety cap
+
+
+def _clean_media_env() -> dict[str, str]:
+    return build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False, allow_anthropic=False)
+
+
+def _safe_zlib_decompress(data: bytes, wbits: int | None = None) -> bytes:
+    dobj = zlib.decompressobj() if wbits is None else zlib.decompressobj(wbits)
+    out = dobj.decompress(data, _MAX_PDF_DECOMP_BYTES + 1)
+    if len(out) > _MAX_PDF_DECOMP_BYTES or dobj.unconsumed_tail:
+        raise ValueError("PDF FlateDecode stream exceeded 32 MB safety cap")
+    tail = dobj.flush()
+    if len(out) + len(tail) > _MAX_PDF_DECOMP_BYTES:
+        raise ValueError("PDF FlateDecode stream exceeded 32 MB safety cap")
+    return out + tail
+
 # Verified AGY CLI `Default` media-resolution token budgets (Gemini 3/4)
 TOK_PER_IMAGE_DEFAULT = 1120       # Default = High (~2.58 MP)
 TOK_PER_PDF_PAGE_DEFAULT = 560     # Default = Medium (half of single image!)
@@ -63,15 +82,20 @@ def _no_window_flags() -> int:
     return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def _popen_kwargs() -> dict[str, Any]:
-    return {"creationflags": _no_window_flags()} if os.name == "nt" else {}
+def _popen_kwargs(*, with_env: bool = True) -> dict[str, Any]:
+    kw: dict[str, Any] = {}
+    if with_env:
+        kw["env"] = _clean_media_env()
+    if os.name == "nt":
+        kw["creationflags"] = _no_window_flags()
+    return kw
 
 
 def find_ffmpeg_tool(tool: str = "ffprobe", extra_roots: list[str | Path] | None = None) -> str:
-    """Locate portable or system `ffprobe`/`ffmpeg` with zero hardcoded usernames."""
+    """Locate system or trusted-bundled `ffprobe`/`ffmpeg` (never hijacked by untrusted workspace/media dirs)."""
+    del extra_roots  # signature kept for backward compatibility; untrusted dirs are intentionally ignored
     exe = f"{tool}.exe" if os.name == "nt" else tool
-    roots_norm = tuple(str(Path(r)) for r in (extra_roots or []) if r)
-    cache_key = (tool, roots_norm)
+    cache_key = (tool, ())
     cached = _TOOL_CACHE.get(cache_key)
     if cached:
         path_s, ts = cached
@@ -117,53 +141,25 @@ def find_ffmpeg_tool(tool: str = "ffprobe", extra_roots: list[str | Path] | None
             if hit:
                 return _store(hit)
 
-    # 2. Portable folders inside WebUI (`agy_webui/tools/`) & workspace roots
-    scan_parents: list[Path] = [HERE / "tools", HERE]
-    for raw_r in list(extra_roots or []) + [HERE.parent]:
-        try:
-            ws = Path(raw_r)
-        except Exception:
-            continue
-        if ws.is_dir() and ws not in scan_parents:
-            scan_parents.append(ws)
-            if (ws / "tools").is_dir():
-                scan_parents.append(ws / "tools")
-
-    for parent in scan_parents:
-        if not parent.is_dir():
-            continue
-        if (parent / exe).is_file():
-            return _store(str(parent / exe))
-        try:
-            for child in parent.iterdir():
-                if child.is_dir() and child.name.lower().startswith("ffmpeg"):
-                    hit = _check_dir(child)
-                    if hit:
-                        return _store(hit)
-        except Exception:
-            continue
-
-    # 3. System PATH
+    # 2. System PATH (trusted system install checked BEFORE portable folders)
     for name in (exe, tool):
         found = shutil.which(name)
         if found:
             return _store(found)
 
-    # 4. Common portable extraction spots (`Desktop/ffmpeg*`, `~/ffmpeg*`, `C:/ffmpeg*`)
-    common_parents: list[Path] = [Path.home() / "Desktop", Path.home()]
-    if os.name == "nt":
-        common_parents.append(Path("C:/"))
-    for parent in common_parents:
-        if not parent.is_dir():
-            continue
+    # 3. Trusted bundled `agy_webui/tools/` folder only
+    tools_dir = HERE / "tools"
+    if tools_dir.is_dir():
+        if (tools_dir / exe).is_file():
+            return _store(str(tools_dir / exe))
         try:
-            for child in parent.iterdir():
+            for child in tools_dir.iterdir():
                 if child.is_dir() and child.name.lower().startswith("ffmpeg"):
                     hit = _check_dir(child)
                     if hit:
                         return _store(hit)
         except Exception:
-            continue
+            pass
 
     return _store("")
 
@@ -300,10 +296,21 @@ def probe_file(
         ffmpeg_bin = find_ffmpeg_tool("ffmpeg", extra_roots=extra_roots)
         if ffmpeg_bin:
             info["ffmpegPath"] = ffmpeg_bin.replace("\\", "/")
+        if is_ffmpeg_playlist_smuggling(p):
+            info["blocked"] = "playlist_smuggling"
+            info["probeError"] = "安全攔截：偵測到偽裝媒體播放清單標頭 (#EXTM3U / ffconcat)"
+            return info
         if ffprobe:
             try:
                 proc = subprocess.run(
-                    [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(p)],
+                    [
+                        ffprobe,
+                        "-v", "quiet",
+                        "-protocol_whitelist", "file,pipe",
+                        "-print_format", "json",
+                        "-show_format", "-show_streams",
+                        str(p),
+                    ],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -544,10 +551,10 @@ def extract_pdf_images(
             extracted.append({"index": idx, "path": str(dest).replace("\\", "/"), "width": w, "height": h, "format": "jpeg", "size": len(jpg)})
         elif is_flate and w > 0 and h > 0:
             try:
-                raw = zlib.decompress(stream_data)
+                raw = _safe_zlib_decompress(stream_data)
             except Exception:
                 try:
-                    raw = zlib.decompress(stream_data, -zlib.MAX_WBITS)
+                    raw = _safe_zlib_decompress(stream_data, -zlib.MAX_WBITS)
                 except Exception:
                     skipped += 1
                     continue
@@ -734,6 +741,7 @@ def _extract_stamped_tile(
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-ss", f"{max(0.0, at_sec):.3f}",
+            "-protocol_whitelist", "file,pipe",
             "-i", str(video_path),
             "-frames:v", "1",
             "-vf", vf,
@@ -777,6 +785,7 @@ def _assemble_tile_sheet(
     cmd = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
         "-framerate", "1",
+        "-protocol_whitelist", "file,pipe",
         "-i", str(seq_dir / "t_%03d.png"),
         "-frames:v", "1",
         "-vf", f"tile={eff_cols}x{eff_rows}:padding=4:margin=4:color=black",
@@ -812,6 +821,7 @@ def _detect_scene_cuts(
         ffmpeg, "-hide_banner", "-loglevel", "error",
         "-ss", f"{max(0.0, start_sec):.3f}",
         "-t", f"{win_dur:.3f}",
+        "-protocol_whitelist", "file,pipe",
         "-i", str(video_path),
         "-an", "-sn",
         "-vf", f"fps={scan_fps:.3f},scale=320:-2,format=rgb24,select='gte(scene,0)',metadata=mode=print:file=-",
@@ -895,6 +905,7 @@ def extract_video_subtitles(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-protocol_whitelist", "file,pipe",
         "-i", str(video_path),
         "-map", f"0:s:{int(chosen['subIndex'])}",
         "-c:s", "srt",
@@ -1137,6 +1148,7 @@ def make_video_burst(
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-ss", f"{win_start:.3f}",
             "-t", f"{win_dur:.3f}",
+            "-protocol_whitelist", "file,pipe",
             "-i", str(video_path),
             "-vf", f"fps={fps_val:.4f},scale={tile_width}:-2:flags=lanczos",
             "-frames:v", str(total_frames),
@@ -1165,7 +1177,7 @@ def make_video_burst(
             sp = tmp_dir / f"st_{idx + 1:03d}.png"
             vf_ts = _drawtext_label_filter(label, font_path, fontsize)
             p2 = subprocess.run(
-                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(rf), "-frames:v", "1", "-vf", vf_ts, str(sp)],
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i", str(rf), "-frames:v", "1", "-vf", vf_ts, str(sp)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1233,6 +1245,7 @@ def grab_video_frame(
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-ss", f"{max(0.0, t_sec):.3f}",
+            "-protocol_whitelist", "file,pipe",
             "-i", str(video_path),
             "-frames:v", "1",
             "-vf", vf,
@@ -1722,6 +1735,7 @@ def cut_video_clip(
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{max(0.0, start_sec):.2f}",
         "-t", f"{max(1.0, duration_sec):.2f}",
+        "-protocol_whitelist", "file,pipe",
         "-i", str(video_path),
         "-vf", f"fps={fps},scale='min({width},iw)':-2:flags=lanczos",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
@@ -1751,6 +1765,7 @@ def extract_video_audio(video_path: Path, out_path: Path) -> dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-protocol_whitelist", "file,pipe",
         "-i", str(video_path),
         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k",
         str(out_path),
@@ -1791,6 +1806,8 @@ def _probe_image_gray_buffer(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-i",
         str(img_path),
         "-frames:v",
@@ -2045,8 +2062,12 @@ def _stitch_tail_onto_prev(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-i",
         str(prev_path),
+        "-protocol_whitelist",
+        "file,pipe",
         "-i",
         str(tail_path),
         "-filter_complex",
@@ -2278,7 +2299,7 @@ def slice_image(
             vf = f"crop={crop_w}:{ch}:{sx}:{y0}"
             if crop_w > max_width:
                 vf += f",scale={max_width}:-2:flags=lanczos"
-            cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(img_path), "-frames:v", "1", "-vf", vf, str(dest)]
+            cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i", str(img_path), "-frames:v", "1", "-vf", vf, str(dest)]
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **_popen_kwargs())
             if proc.returncode != 0 or not dest.is_file():
                 raise RuntimeError(f"ffmpeg img-slice failed on part {idx}: {proc.stderr.strip()}")
@@ -2287,7 +2308,7 @@ def slice_image(
     elif os.name == "nt":
         # Pure built-in Windows .NET System.Drawing fallback (zero external deps!)
         specs_json = json.dumps([{"idx": i, "y": y0, "h": ch} for i, (y0, ch) in enumerate(ranges, 1)])
-        ps_env = os.environ.copy()
+        ps_env = _clean_media_env()
         ps_env.update({
             "AGY_SRC_PATH": str(img_path),
             "AGY_OUT_DIR": str(out_dir),
@@ -2328,7 +2349,7 @@ def slice_image(
             encoding="utf-8",
             errors="replace",
             timeout=60,
-            **_popen_kwargs(),
+            **_popen_kwargs(with_env=False),
         )
         if proc.returncode != 0:
             raise RuntimeError(f"PowerShell System.Drawing img-slice failed: {proc.stderr.strip()}")
@@ -2372,12 +2393,12 @@ def resize_image(img_path: Path, out_path: Path, max_edge: int = 1280) -> dict[s
     ffmpeg = find_ffmpeg_tool("ffmpeg", extra_roots=[img_path.parent, Path.cwd()])
     if ffmpeg:
         vf = f"scale='if(gte(iw,ih),min({max_edge},iw),-2)':'if(gte(iw,ih),-2,min({max_edge},ih))':flags=lanczos"
-        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(img_path), "-frames:v", "1", "-vf", vf, str(out_path)]
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i", str(img_path), "-frames:v", "1", "-vf", vf, str(out_path)]
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **_popen_kwargs())
         if proc.returncode != 0 or not out_path.is_file():
             raise RuntimeError(f"ffmpeg img-resize failed: {proc.stderr.strip()}")
     elif os.name == "nt":
-        ps_env = os.environ.copy()
+        ps_env = _clean_media_env()
         ps_env.update({
             "AGY_SRC_PATH": str(img_path),
             "AGY_DST_PATH": str(out_path),
@@ -2405,7 +2426,7 @@ def resize_image(img_path: Path, out_path: Path, max_edge: int = 1280) -> dict[s
             encoding="utf-8",
             errors="replace",
             timeout=45,
-            **_popen_kwargs(),
+            **_popen_kwargs(with_env=False),
         )
         if proc.returncode != 0 or not out_path.is_file():
             raise RuntimeError(f"PowerShell System.Drawing img-resize failed: {proc.stderr.strip()}")

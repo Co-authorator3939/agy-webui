@@ -69,69 +69,84 @@ def _scan_file_for_hashes(path: Path, candidate_hashes: set[str], found: set[str
         return False
 
 
-def _iter_reference_files(data_dir: Path, brain_dir: Path | None) -> Iterable[Path]:
-    """Yield all files that can legitimately reference an `uploads/_blobs/<hash>` asset."""
+def _iter_reference_files(data_dir: Path, brain_dir: Path | None) -> tuple[list[Path], bool]:
+    """Return `(reference_files, had_source_error)` for all stores that can reference `uploads/_blobs/<hash>`."""
+    files: list[Path] = []
+    had_error = False
+
     # 1. Cloud AGY conversation transcripts
     if brain_dir is not None and brain_dir.is_dir():
         try:
             for conv_dir in brain_dir.iterdir():
-                if not conv_dir.is_dir():
+                if conv_dir.is_symlink() or not conv_dir.is_dir():
                     continue
                 logs_dir = conv_dir / ".system_generated" / "logs"
                 if not logs_dir.is_dir():
                     continue
                 for fname in ("transcript.jsonl", "transcript_full.jsonl"):
                     fp = logs_dir / fname
-                    if fp.is_file():
-                        yield fp
+                    if fp.is_file() and not fp.is_symlink():
+                        files.append(fp)
         except OSError:
-            pass
+            had_error = True
 
-    # 2. Local Strata chats
-    local_chats = data_dir / "local_chats"
-    if local_chats.is_dir():
-        for fp in local_chats.glob("*.json"):
-            if fp.is_file():
-                yield fp
+    # 2. Local Strata chats & Claude Code chats
+    for chat_dir_name in ("local_chats", "claude_chats"):
+        cdir = data_dir / chat_dir_name
+        if cdir.is_dir():
+            try:
+                for fp in cdir.glob("*.json"):
+                    if fp.is_file() and not fp.is_symlink():
+                        files.append(fp)
+            except OSError:
+                had_error = True
 
     # 3. Multi-agent chatrooms & DMs
     chatrooms = data_dir / "chatrooms"
     if chatrooms.is_dir():
-        for pat in ("*.json", "*.jsonl"):
-            for fp in chatrooms.rglob(pat):
-                if fp.is_file():
-                    yield fp
+        try:
+            for pat in ("*.json", "*.jsonl"):
+                for fp in chatrooms.rglob(pat):
+                    if fp.is_file() and not fp.is_symlink():
+                        files.append(fp)
+        except OSError:
+            had_error = True
 
-    # 4. Memory, personas, reports, scratchpads
-    for sub_name in ("memory", "personas", "reports", "scratchpads"):
+    # 4. Memory, personas, reports, scratchpads, pinned messages, handoff_requests
+    for sub_name in ("memory", "personas", "reports", "scratchpads", "pinned", "handoff_requests"):
         sub_dir = data_dir / sub_name
         if not sub_dir.is_dir():
             continue
-        for fp in sub_dir.rglob("*"):
-            if fp.is_file() and fp.suffix.lower() in (".json", ".jsonl", ".md", ".txt"):
-                yield fp
+        try:
+            for fp in sub_dir.rglob("*"):
+                if fp.is_file() and not fp.is_symlink() and fp.suffix.lower() in (".json", ".jsonl", ".md", ".txt"):
+                    files.append(fp)
+        except OSError:
+            had_error = True
 
     # 5. Top-level metadata files
     for meta_name in ("sessions_meta.json", "schedules.json", "profile.json"):
         fp = data_dir / meta_name
-        if fp.is_file():
-            yield fp
+        if fp.is_file() and not fp.is_symlink():
+            files.append(fp)
 
     # 6. Retained _vprep packs (each meta.json points to its source _blobs/<hash>.mp4)
     uploads_dir = data_dir / "uploads"
     if uploads_dir.is_dir():
         try:
             for sid_dir in uploads_dir.iterdir():
-                if not sid_dir.is_dir() or sid_dir.name == "_blobs":
+                if sid_dir.is_symlink() or not sid_dir.is_dir() or sid_dir.name == "_blobs":
                     continue
                 vp_root = sid_dir / "_vprep"
                 if not vp_root.is_dir():
                     continue
                 for meta_fp in vp_root.glob("*/meta.json"):
-                    if meta_fp.is_file():
-                        yield meta_fp
+                    if meta_fp.is_file() and not meta_fp.is_symlink():
+                        files.append(meta_fp)
         except OSError:
-            pass
+            had_error = True
+
+    return files, had_error
 
 
 def run_blob_gc(
@@ -172,7 +187,7 @@ def run_blob_gc(
     blobs: list[dict[str, Any]] = []
     candidate_hashes: set[str] = set()
     for entry in sorted(blobs_dir.iterdir(), key=lambda p: p.name):
-        if not entry.is_file():
+        if entry.is_symlink() or not entry.is_file():
             continue
         m = BLOB_FILE_RE.match(entry.name)
         if not m:
@@ -205,13 +220,18 @@ def run_blob_gc(
                 referenced.add(hs)
 
     scanned_sources = 0
-    for src_path in _iter_reference_files(d_root, b_root):
+    ref_files, had_source_error = _iter_reference_files(d_root, b_root)
+    for src_path in ref_files:
         if _scan_file_for_hashes(src_path, candidate_hashes, referenced):
             scanned_sources += 1
+        else:
+            had_source_error = True
 
-    # Fail-Closed guard: if zero reference sources were scanned, refuse to delete anything
+    # Fail-Closed guard: if any source failed to scan or zero reference sources were found, refuse to delete
     aborted_reason = ""
-    if scanned_sources == 0 and not allow_empty_sources:
+    if had_source_error:
+        aborted_reason = "reference_source_read_error"
+    elif scanned_sources == 0 and not allow_empty_sources:
         aborted_reason = "no_reference_sources_found"
 
     referenced_items: list[dict[str, Any]] = []

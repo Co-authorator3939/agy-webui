@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from profile_loader import load_profile, normalize_blackout_windows
+from security_utils import atomic_write_text, build_safe_child_env
 
 # Default blackout windows are empty for portable clean shells;
 # host-specific GPU/schedule blackout windows are loaded from `data/profile.json`.
@@ -141,6 +143,7 @@ class OpsEngine:
         self.telemetry = telemetry
         self._broadcast = broadcast_fn or (lambda *_a, **_kw: None)
         self.started_at = time.time()
+        self._rotate_lock = threading.Lock()
 
     # ---------------------------------------------------------
     # Blackout & Schedule Conflict Analysis
@@ -440,6 +443,7 @@ class OpsEngine:
                     encoding="utf-8",
                     errors="replace",
                     timeout=4.0,
+                    env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
                     **_popen_kwargs(),
                 )
                 raw = (res.stdout or "").strip()
@@ -679,19 +683,20 @@ class OpsEngine:
 
         if auto_rotate:
             # 1. Safely rotate auto_approve_log.jsonl if > 1 MB (keep last 200 entries)
-            aal = self.data_dir / "auto_approve_log.jsonl"
-            if aal.is_file() and aal.stat().st_size > 1024 * 1024:
-                try:
-                    self.archive_dir.mkdir(parents=True, exist_ok=True)
-                    ts = time.strftime("%Y%m%d_%H%M")
-                    arch = self.archive_dir / f"auto_approve_log_{ts}.jsonl"
-                    lines = aal.read_text(encoding="utf-8", errors="replace").splitlines()
-                    arch.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                    tail = lines[-200:]
-                    aal.write_text("\n".join(tail) + "\n", encoding="utf-8")
-                    actions.append(f"已輪轉歸檔 auto_approve_log.jsonl（原 {len(lines)} 行 → 保留最近 {len(tail)} 行，備份於 archive/{arch.name}）")
-                except Exception as exc:
-                    actions.append(f"輪轉 auto_approve_log.jsonl 略過：{exc}")
+            with self._rotate_lock:
+                aal = self.data_dir / "auto_approve_log.jsonl"
+                if aal.is_file() and aal.stat().st_size > 1024 * 1024:
+                    try:
+                        self.archive_dir.mkdir(parents=True, exist_ok=True)
+                        ts = time.strftime("%Y%m%d_%H%M")
+                        arch = self.archive_dir / f"auto_approve_log_{ts}.jsonl"
+                        lines = aal.read_text(encoding="utf-8", errors="replace").splitlines()
+                        atomic_write_text(arch, "\n".join(lines) + "\n")
+                        tail = lines[-200:]
+                        atomic_write_text(aal, "\n".join(tail) + "\n")
+                        actions.append(f"已輪轉歸檔 auto_approve_log.jsonl（原 {len(lines)} 行 → 保留最近 {len(tail)} 行，備份於 archive/{arch.name}）")
+                    except Exception as exc:
+                        actions.append(f"輪轉 auto_approve_log.jsonl 略過：{exc}")
 
             # 2. Clean stale .tmp leftovers only inside agy_webui/data (older than 1h)
             cleaned_tmp = 0

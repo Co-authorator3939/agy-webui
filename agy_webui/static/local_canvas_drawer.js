@@ -14,7 +14,19 @@
   let activeId = "";
   let isOpen = false;
   let viewMode = "preview"; // "preview" | "raw"
+  let htmlScriptsEnabled = false;
   let activeFsClose = null;
+  const INNER_CANVAS_CSP =
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\';">';
+
+  function injectCanvasCsp(rawHtml) {
+    const html = String(rawHtml || "");
+    if (!html) return INNER_CANVAS_CSP;
+    if (/<head(?:\s[^>]*)?>/i.test(html)) {
+      return html.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${INNER_CANVAS_CSP}`);
+    }
+    return INNER_CANVAS_CSP + html;
+  }
   let drawerWidthPx = (() => {
     try {
       const saved = Number(localStorage.getItem(WIDTH_KEY) || 0);
@@ -570,14 +582,18 @@
     const popoutBtnHtml = (kind === "html" || kind === "svg")
       ? `<button type="button" class="lcd-btn" data-act="popout" title="以隔離沙箱全螢幕預覽">⛶ 全螢幕</button>`
       : "";
+    const scriptToggleBtnHtml = kind === "html" && viewMode === "preview"
+      ? `<button type="button" class="lcd-btn${htmlScriptsEnabled ? " is-active" : ""}" data-act="toggle-scripts" title="預設靜態鎖死腳本；點擊可手動啟用無外網腳本沙箱">${htmlScriptsEnabled ? "⚡ 腳本已啟用" : "🔒 啟用腳本"}</button>`
+      : "";
 
     drawer.innerHTML =
       `<div class="lcd-resizer" id="lcdResizer" title="左右拖曳調整畫布寬度"></div>` +
       `<div class="lcd-top">` +
-      `  <div class="lcd-brand"><span>🖼️ 互動研究畫布</span><span class="lcd-badge">${kind === "html" ? "HTML 沙箱預覽" : (kind === "svg" ? "SVG 預覽" : "0 額度 · 本地")}</span></div>` +
+      `  <div class="lcd-brand"><span>🖼️ 互動研究畫布</span><span class="lcd-badge">${kind === "html" ? (htmlScriptsEnabled ? "HTML 沙箱 (禁外網)" : "HTML 靜態沙箱") : (kind === "svg" ? "SVG 預覽" : "0 額度 · 本地")}</span></div>` +
       `  <div class="lcd-actions">` +
       `    <button type="button" class="lcd-btn${viewMode === "preview" ? " is-active" : ""}" data-act="mode-preview">預覽</button>` +
       `    <button type="button" class="lcd-btn${viewMode === "raw" ? " is-active" : ""}" data-act="mode-raw">原始碼</button>` +
+      `    ${scriptToggleBtnHtml}` +
       `    ${popoutBtnHtml}` +
       `    <button type="button" class="lcd-btn" data-act="copy">📋 複製</button>` +
       `    <button type="button" class="lcd-btn" data-act="download">⬇️ ${dlExt}</button>` +
@@ -598,9 +614,9 @@
       } else if (kind === "html" || kind === "svg") {
         const iframe = document.createElement("iframe");
         iframe.className = "lcd-html-frame";
-        iframe.setAttribute("sandbox", kind === "svg" ? "" : "allow-scripts");
+        iframe.setAttribute("sandbox", kind === "html" && htmlScriptsEnabled ? "allow-scripts" : "");
         iframe.setAttribute("referrerpolicy", "no-referrer");
-        iframe.srcdoc = kind === "html" ? (doc.content || "") : buildSvgFrameHtml(doc.content || "");
+        iframe.srcdoc = kind === "html" ? injectCanvasCsp(doc.content || "") : injectCanvasCsp(buildSvgFrameHtml(doc.content || ""));
         bodyEl.innerHTML = "";
         bodyEl.appendChild(iframe);
       } else {
@@ -612,10 +628,15 @@
     drawer.querySelectorAll(".lcd-tab").forEach((el) => {
       el.addEventListener("click", () => {
         activeId = el.dataset.docId || "";
+        htmlScriptsEnabled = false;
         render();
       });
     });
     const actBtn = (name) => drawer.querySelector(`[data-act="${name}"]`);
+    actBtn("toggle-scripts")?.addEventListener("click", () => {
+      htmlScriptsEnabled = !htmlScriptsEnabled;
+      render();
+    });
     actBtn("mode-preview")?.addEventListener("click", () => {
       viewMode = "preview";
       render();
@@ -658,9 +679,9 @@
 
       const fsFrame = document.createElement("iframe");
       fsFrame.style.cssText = "flex:1;width:100%;border:none;background:#0f172a;";
-      fsFrame.setAttribute("sandbox", kind === "svg" ? "" : "allow-scripts");
+      fsFrame.setAttribute("sandbox", kind === "html" && htmlScriptsEnabled ? "allow-scripts" : "");
       fsFrame.setAttribute("referrerpolicy", "no-referrer");
-      fsFrame.srcdoc = kind === "html" ? (doc.content || "") : buildSvgFrameHtml(doc.content || "");
+      fsFrame.srcdoc = kind === "html" ? injectCanvasCsp(doc.content || "") : injectCanvasCsp(buildSvgFrameHtml(doc.content || ""));
 
       overlay.appendChild(bar);
       overlay.appendChild(fsFrame);
@@ -718,6 +739,7 @@
   window.LocalCanvasDrawer = {
     syncSession(sid, rawCanvases) {
       currentSid = String(sid || "");
+      htmlScriptsEnabled = false;
       docs = Array.isArray(rawCanvases) ? rawCanvases.filter((d) => d && typeof d === "object") : [];
       if (!docs.length || !isLocalSid(currentSid)) {
         activeId = "";
@@ -730,13 +752,17 @@
     updateCanvases(sid, rawCanvases, nextActiveId, autoOpen = true) {
       if (sid && currentSid && String(sid) !== String(currentSid)) return;
       if (sid) currentSid = String(sid);
+      htmlScriptsEnabled = false;
       docs = Array.isArray(rawCanvases) ? rawCanvases.filter((d) => d && typeof d === "object") : [];
       if (nextActiveId) activeId = String(nextActiveId);
       if (autoOpen && docs.length && isLocalSid(currentSid)) isOpen = true;
       render();
     },
     open(docId) {
-      if (docId) activeId = String(docId);
+      if (docId) {
+        if (String(docId) !== activeId) htmlScriptsEnabled = false;
+        activeId = String(docId);
+      }
       if (docs.length && isLocalSid(currentSid)) {
         isOpen = true;
         render();
@@ -748,6 +774,7 @@
     },
     clear() {
       currentSid = "";
+      htmlScriptsEnabled = false;
       docs = [];
       activeId = "";
       isOpen = false;

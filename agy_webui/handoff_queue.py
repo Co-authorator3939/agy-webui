@@ -13,9 +13,12 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from security_utils import atomic_write_text
 
 VALID_STATUSES = ("pending", "dispatched", "done", "verified")
 STATUS_LABELS = {
@@ -82,6 +85,7 @@ def _build_web_mcp_prompt(req_id: str, title: str, folder_name: str, has_context
 class HandoffQueueManager:
     def __init__(self, fallback_data_dir: Path) -> None:
         self.fallback_data_dir = Path(fallback_data_dir)
+        self._lock = threading.RLock()
 
     @property
     def root_dir(self) -> Path:
@@ -110,7 +114,7 @@ class HandoffQueueManager:
         meta_path = item_dir / "meta.json"
         prompt_path = item_dir / "PROMPT.md"
         meta: dict[str, Any] = {}
-        if meta_path.is_file():
+        if meta_path.is_file() and not meta_path.is_symlink():
             try:
                 raw = json.loads(meta_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
@@ -119,7 +123,7 @@ class HandoffQueueManager:
                 meta = {}
 
         prompt_text = ""
-        if prompt_path.is_file():
+        if prompt_path.is_file() and not prompt_path.is_symlink():
             try:
                 prompt_text = prompt_path.read_text(encoding="utf-8", errors="replace")
             except Exception:
@@ -262,9 +266,10 @@ class HandoffQueueManager:
             "createdAt": now_s,
             "updatedAt": now_s,
         }
-        (item_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        md_content = prompt if prompt.lstrip().startswith("#") else f"# {title}\n\n{prompt}\n"
-        (item_dir / "PROMPT.md").write_text(md_content, encoding="utf-8")
+        with self._lock:
+            atomic_write_text(item_dir / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            md_content = prompt if prompt.lstrip().startswith("#") else f"# {title}\n\n{prompt}\n"
+            atomic_write_text(item_dir / "PROMPT.md", md_content)
 
         return {"ok": True, "item": self._read_item(item_dir), "list": self.list_requests()}
 
@@ -280,19 +285,22 @@ class HandoffQueueManager:
         if not item_dir.is_dir() or item_dir.is_symlink() or not item_dir.resolve().is_relative_to(root_resolved):
             return {"ok": False, "error": "找不到該筆工單"}
 
-        meta_path = item_dir / "meta.json"
-        meta: dict[str, Any] = {}
-        if meta_path.is_file():
-            try:
-                raw = json.loads(meta_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    meta = raw
-            except Exception:
-                meta = {}
-        meta["id"] = item_dir.name
-        meta["status"] = st
-        meta["updatedAt"] = _now_iso()
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        with self._lock:
+            meta_path = item_dir / "meta.json"
+            if meta_path.is_symlink():
+                return {"ok": False, "error": "拒絕寫入符號連結"}
+            meta: dict[str, Any] = {}
+            if meta_path.is_file():
+                try:
+                    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        meta = raw
+                except Exception:
+                    meta = {}
+            meta["id"] = item_dir.name
+            meta["status"] = st
+            meta["updatedAt"] = _now_iso()
+            atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2))
         return {"ok": True, "item": self._read_item(item_dir), "list": self.list_requests()}
 
     def delete_request(self, req_id: str) -> dict[str, Any]:
@@ -303,7 +311,8 @@ class HandoffQueueManager:
         root_resolved = self.ensure_root().resolve()
         if not item_dir.is_dir() or item_dir.is_symlink() or not item_dir.resolve().is_relative_to(root_resolved):
             return {"ok": False, "error": "找不到該筆工單"}
-        shutil.rmtree(item_dir)
+        with self._lock:
+            shutil.rmtree(item_dir)
         return {"ok": True, "list": self.list_requests()}
 
     def open_folder(self, req_id: str = "") -> dict[str, Any]:

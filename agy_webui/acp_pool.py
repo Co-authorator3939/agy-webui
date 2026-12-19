@@ -10,9 +10,11 @@ import re
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from bg_proc_monitor import record_session_command
+from security_utils import build_safe_child_env
 
 # Neutralize slash-command tokens inside injected headers and non-slash user text blocks
 # (e.g. quoted "先 /compact 瘦身") so `agy acp`'s slash-command extractor never misreads prose
@@ -71,14 +73,7 @@ _EXCLUDED_CHILD_ENV_KEYS = frozenset({"AGY_DISCORD_BOT_TOKEN"})
 
 def _build_child_env() -> dict[str, str]:
     """Build strict whitelisted environment dict for child `agy acp` CLI processes."""
-    out: dict[str, str] = {}
-    for k, v in os.environ.items():
-        ku = k.upper()
-        if ku in _EXCLUDED_CHILD_ENV_KEYS:
-            continue
-        if ku in _ALLOWED_CHILD_ENV_KEYS or ku.startswith(_ALLOWED_CHILD_ENV_PREFIXES):
-            out[k] = v
-    return out
+    return build_safe_child_env(allow_agy=True, allow_gemini=True, allow_google=True, allow_anthropic=False)
 
 
 def sanitize_injected_header(text: str) -> str:
@@ -118,6 +113,7 @@ def detect_acp_flags(agy_bin: str, *, popen_kwargs: dict[str, Any] | None = None
         if cached is not None:
             return cached
     found: set[str] = set()
+    probe_ok = False
     try:
         proc = subprocess.run(
             [key, "acp", "--help"],
@@ -129,15 +125,18 @@ def detect_acp_flags(agy_bin: str, *, popen_kwargs: dict[str, Any] | None = None
             env=_build_child_env(),
             **(popen_kwargs or {}),
         )
-        help_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        for flag in ("--sandbox", "--add-dir", "--agent"):
-            if flag in help_txt:
-                found.add(flag)
+        if proc.returncode == 0:
+            probe_ok = True
+            help_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            for flag in ("--sandbox", "--add-dir", "--agent"):
+                if flag in help_txt:
+                    found.add(flag)
     except Exception:
-        pass
+        probe_ok = False
     res = frozenset(found)
-    with _ACP_FLAGS_CACHE_LOCK:
-        _ACP_FLAGS_CACHE[key] = res
+    if probe_ok:
+        with _ACP_FLAGS_CACHE_LOCK:
+            _ACP_FLAGS_CACHE[key] = res
     return res
 
 
@@ -162,6 +161,7 @@ class AcpWorker:
         self.last_used_at: float = time.time()
 
         self.dispatch_lock = threading.Lock()
+        self.starting: bool = False
         self.prompt_busy = False
         self.active_prompt_session_id: str | None = None
         self.active_prompt_cancelled = False
@@ -217,7 +217,7 @@ class AcpWorker:
 
     def is_idle(self) -> bool:
         with self.dispatch_lock:
-            return (not self.prompt_busy) and (len(self.interject_queue) == 0)
+            return (not self.starting) and (not self.prompt_busy) and (len(self.interject_queue) == 0)
 
     def touch(self) -> None:
         self.last_used_at = time.time()
@@ -236,65 +236,77 @@ class AcpWorker:
 
     def start(self) -> dict[str, Any]:
         with self.lifecycle_lock:
-            self.stop()
-            agy_bin = self.bridge._find_agy()
-            cmd = [agy_bin, "acp"]
-            if self.bridge.skip_permissions:
-                cmd.append("--dangerously-skip-permissions")
-            settings = self.bridge.get_settings()
-            want_sandbox = bool(settings.get("acpSandbox", False))
-            raw_extra_dirs = settings.get("acpExtraDirs") or []
-            if want_sandbox or raw_extra_dirs:
-                supported_flags = detect_acp_flags(agy_bin, popen_kwargs=self.bridge._popen_kwargs())
-                if want_sandbox and "--sandbox" in supported_flags:
-                    cmd.append("--sandbox")
-                if raw_extra_dirs and "--add-dir" in supported_flags:
-                    for raw_d in raw_extra_dirs:
-                        try:
-                            p = Path(str(raw_d).strip()).expanduser()
-                            if p.is_dir():
-                                cmd.extend(["--add-dir", str(p.resolve())])
-                        except Exception:
-                            continue
-            env = _build_child_env()
-            compact_ov = str(settings.get("autoCompactOverride") or "").strip()
-            if compact_ov:
-                env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_ov
-            else:
-                env.pop("AGY_CLI_AUTO_COMPACT_OVERRIDE", None)
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                env=env,
-                **self.bridge._popen_kwargs(),
-            )
-            self.proc = proc
-            self.proc_gen += 1
-            gen = self.proc_gen
-            self.touch()
-            threading.Thread(target=self._read_stdout, args=(proc, gen), daemon=True).start()
-            threading.Thread(target=self._read_stderr, args=(proc, gen), daemon=True).start()
-            res = self.rpc(
-                "initialize",
-                {
-                    "protocolVersion": 1,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": False, "writeTextFile": False},
-                        "terminal": False,
-                    },
-                    "clientInfo": {"name": "agy-webui", "version": "0.8.0"},
-                },
-                timeout=20.0,
-            )
-            self.init_result = res
-            self.touch()
-            return res
+            self.starting = True
+            try:
+                self.stop()
+                agy_bin = self.bridge._find_agy()
+                cmd = [agy_bin, "acp"]
+                if self.bridge.skip_permissions:
+                    cmd.append("--dangerously-skip-permissions")
+                settings = self.bridge.get_settings()
+                want_sandbox = bool(settings.get("acpSandbox", False))
+                raw_extra_dirs = settings.get("acpExtraDirs") or []
+                if want_sandbox or raw_extra_dirs:
+                    supported_flags = detect_acp_flags(agy_bin, popen_kwargs=self.bridge._popen_kwargs())
+                    if want_sandbox:
+                        if "--sandbox" not in supported_flags:
+                            raise RuntimeError(
+                                "已啟用 acpSandbox，但無法偵測到 `agy acp --sandbox` 支援（Fail-Closed 拒絕在無沙盒下啟動）"
+                            )
+                        cmd.append("--sandbox")
+                    if raw_extra_dirs and "--add-dir" in supported_flags:
+                        for raw_d in raw_extra_dirs:
+                            try:
+                                p = Path(str(raw_d).strip()).expanduser()
+                                if p.is_dir():
+                                    cmd.extend(["--add-dir", str(p.resolve())])
+                            except Exception:
+                                continue
+                env = _build_child_env()
+                compact_ov = str(settings.get("autoCompactOverride") or "").strip()
+                if compact_ov:
+                    env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_ov
+                else:
+                    env.pop("AGY_CLI_AUTO_COMPACT_OVERRIDE", None)
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    env=env,
+                    **self.bridge._popen_kwargs(),
+                )
+                self.proc = proc
+                self.proc_gen += 1
+                gen = self.proc_gen
+                self.touch()
+                threading.Thread(target=self._read_stdout, args=(proc, gen), daemon=True).start()
+                threading.Thread(target=self._read_stderr, args=(proc, gen), daemon=True).start()
+                try:
+                    res = self.rpc(
+                        "initialize",
+                        {
+                            "protocolVersion": 1,
+                            "clientCapabilities": {
+                                "fs": {"readTextFile": False, "writeTextFile": False},
+                                "terminal": False,
+                            },
+                            "clientInfo": {"name": "agy-webui", "version": "0.8.0"},
+                        },
+                        timeout=20.0,
+                    )
+                except Exception:
+                    self.stop()
+                    raise
+                self.init_result = res
+                self.touch()
+                return res
+            finally:
+                self.starting = False
 
     def stop(self) -> None:
         with self.lifecycle_lock:
@@ -824,7 +836,7 @@ class AcpWorker:
             for item in self.interject_queue
         ]
 
-    def _launch_prompt_worker(self, session_id: str, blocks: list[dict[str, Any]]) -> None:
+    def _launch_prompt_worker(self, session_id: str, blocks: list[dict[str, Any]], turn_token: str = "") -> None:
         self.prompt_busy = True
         self.active_prompt_session_id = session_id
         self.active_prompt_cancelled = False
@@ -847,7 +859,7 @@ class AcpWorker:
                 "buckets": {"init": 0.0, "think": 0.0, "tool": 0.0, "stream": 0.0, "other": 0.0},
                 "activeToolIds": set(),
             }
-        threading.Thread(target=self._prompt_worker, args=(session_id, blocks), daemon=True).start()
+        threading.Thread(target=self._prompt_worker, args=(session_id, blocks, str(turn_token or "")), daemon=True).start()
 
     def _finalize_live_turn(self, session_id: str) -> dict[str, Any] | None:
         thought_timings_to_save: list[dict[str, Any]] = []
@@ -917,7 +929,7 @@ class AcpWorker:
                 pass
         return turn_stats
 
-    def _prompt_worker(self, session_id: str, blocks: list[dict[str, Any]]) -> None:
+    def _prompt_worker(self, session_id: str, blocks: list[dict[str, Any]], turn_token: str = "") -> None:
         was_cancelled = False
         turn_ok = False
         with self._turn_text_lock:
@@ -971,13 +983,14 @@ class AcpWorker:
                 turn_text = "".join(self._turn_text_buf)
                 self._turn_text_buf.clear()
             discord_eng = getattr(self.bridge, "discord", None)
-            if discord_eng is not None and hasattr(discord_eng, "on_acp_turn_complete"):
+            if turn_token and discord_eng is not None and hasattr(discord_eng, "on_acp_turn_complete"):
                 try:
                     discord_eng.on_acp_turn_complete(
                         session_id,
                         turn_text,
                         ok=bool(turn_ok and not was_cancelled),
                         error=("已中斷" if was_cancelled else locals().get("turn_error", "")),
+                        turn_token=turn_token,
                     )
                 except Exception:
                     pass
@@ -1001,7 +1014,11 @@ class AcpWorker:
                 if self.interject_queue:
                     next_item = self.interject_queue.pop(0)
                     snap = self._queue_snapshot_locked()
-                    self._launch_prompt_worker(next_item["sessionId"], next_item["prompt"])
+                    self._launch_prompt_worker(
+                        next_item["sessionId"],
+                        next_item["prompt"],
+                        turn_token=str(next_item.get("turnToken") or ""),
+                    )
             self.bridge.broadcast_pool_status()
             if next_item is not None:
                 self.bridge._broadcast("queue_update", {"sessionId": next_item["sessionId"], "queue": snap})
@@ -1033,6 +1050,7 @@ class AcpWorker:
         mode: str = "queue",
         inject_memory: bool = False,
         is_user_turn: bool = True,
+        turn_token: str = "",
     ) -> dict[str, Any]:
         if is_user_turn:
             self.auto_handoff_used_this_turn = False
@@ -1081,13 +1099,14 @@ class AcpWorker:
         cancel_sid = session_id
         with self.dispatch_lock:
             if not self.prompt_busy:
-                self._launch_prompt_worker(session_id, send_blocks)
+                self._launch_prompt_worker(session_id, send_blocks, turn_token=str(turn_token or ""))
                 return {"status": "dispatched", "sessionId": session_id, "queue": [], "workerId": self.worker_id}
             item = {
                 "id": str(next(self.bridge.interject_counter)),
                 "mode": mode,
                 "sessionId": session_id,
                 "prompt": send_blocks,
+                "turnToken": str(turn_token or ""),
                 "preview": preview,
                 "imageCount": img_count,
             }

@@ -12,6 +12,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import atomic_write_text, build_safe_child_env
+
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
 from paths_config import ANTIGRAVITY_ROOT, BRAIN_DIR as BRAIN_ROOT
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
 REFLECTION_COMMENT_RE = re.compile(r"<!--\s*SELF_REFLECTION_JSON\s*([\s\S]*?)\s*-->", re.IGNORECASE)
@@ -923,6 +927,7 @@ class PersonaEngine:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
+                env=build_safe_child_env(),
                 **_popen_kwargs(),
             )
             threading.Thread(target=read_stdout, args=(proc,), daemon=True).start()
@@ -1119,6 +1124,9 @@ class PersonaEngine:
                     item = raw.get(cid)
                     if isinstance(item, dict):
                         merged = {**base, **item}
+                        raw_color = str(merged.get("color") or "").strip()
+                        if not _HEX_COLOR_RE.fullmatch(raw_color):
+                            merged["color"] = base["color"]
                         merged["selfPortrait"] = {**base["selfPortrait"], **(item.get("selfPortrait") or {})}
                         merged["radar"] = {**base["radar"], **(item.get("radar") or {})}
                         merged["relationships"] = {**base["relationships"], **(item.get("relationships") or {})}
@@ -1134,9 +1142,7 @@ class PersonaEngine:
 
     @staticmethod
     def _write_json(path: Path, obj: Any) -> None:
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        atomic_write_text(path, json.dumps(obj, ensure_ascii=False, indent=2))
 
     def _save_all_locked(self) -> None:
         self._write_json(self.user_path, self._user_profile)
@@ -1678,6 +1684,7 @@ class PersonaEngine:
                         encoding="utf-8",
                         errors="replace",
                         timeout=135,
+                        env=build_safe_child_env(),
                         **_popen_kwargs(),
                     )
                     raw_out = (proc.stdout or "").strip()
@@ -1908,6 +1915,7 @@ class PersonaEngine:
                 encoding="utf-8",
                 errors="replace",
                 timeout=135,
+                env=build_safe_child_env(),
                 **_popen_kwargs(),
             )
         raw = (proc.stdout or "").strip()
@@ -2046,6 +2054,7 @@ class PersonaEngine:
                         encoding="utf-8",
                         errors="replace",
                         timeout=135,
+                        env=build_safe_child_env(),
                         **_popen_kwargs(),
                     )
                 raw = (proc.stdout or "").strip()
@@ -2237,6 +2246,7 @@ class PersonaEngine:
                                     encoding="utf-8",
                                     errors="replace",
                                     timeout=110,
+                                    env=build_safe_child_env(),
                                     **_popen_kwargs(),
                                 )
                             raw = (proc.stdout or "").strip()

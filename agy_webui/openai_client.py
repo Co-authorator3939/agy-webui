@@ -18,9 +18,41 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+
+from security_utils import (
+    CrossOriginAuthStripRedirectHandler,
+    atomic_write_text,
+    build_safe_child_env,
+    is_cloud_metadata_or_unspecified_host,
+)
+
+_MAX_LLM_RESP_BYTES = 16 * 1024 * 1024  # 16 MB JSON response cap
+_MAX_SSE_LINE_BYTES = 2 * 1024 * 1024   # 2 MB single SSE line cap
+
+
+def _validate_llm_http_url(url: str) -> tuple[bool, str]:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, f"不支援的連線協定：{parsed.scheme or '(empty)'}"
+    if parsed.username or parsed.password:
+        return False, "不允許在本地模型 URL 夾帶帳密"
+    host = parsed.hostname or ""
+    blocked, reason = is_cloud_metadata_or_unspecified_host(host, resolve_dns=True)
+    if blocked:
+        return False, reason
+    return True, ""
+
+
+def _safe_llm_urlopen(req: urllib.request.Request, *, timeout: float) -> Any:
+    ok, reason = _validate_llm_http_url(req.full_url)
+    if not ok:
+        raise ValueError(f"模型端點 URL 被安全規則攔截：{reason}")
+    opener = urllib.request.build_opener(CrossOriginAuthStripRedirectHandler(validator=_validate_llm_http_url))
+    return opener.open(req, timeout=timeout)
 
 from local_harness import (
     SessionFileTracker,
@@ -329,23 +361,6 @@ LOCAL_AGENT_TOOLS_READONLY: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "present_canvas",
-            "description": "Create/update an interactive Canvas in the right-hand drawer (.md tables auto-sort/CSV; .html/.svg renders live in sandboxed preview).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "content": {"type": "string"},
-                    "filename": {"type": "string"},
-                    "doc_id": {"type": "string"},
-                },
-                "required": ["title", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "ask_question",
             "description": "Show 1-3 multiple-choice clarifying cards and PAUSE turn for user reply (recommended option first with '(Recommended) '; omit 'Other'; do not repeat in text).",
             "parameters": {
@@ -371,6 +386,23 @@ LOCAL_AGENT_TOOLS_READONLY: list[dict[str, Any]] = [
 ]
 
 LOCAL_AGENT_TOOLS_WRITE: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "present_canvas",
+            "description": "Create/update an interactive Canvas in the right-hand drawer (.md tables auto-sort/CSV; .html/.svg renders live in sandboxed preview).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "content": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "doc_id": {"type": "string"},
+                },
+                "required": ["title", "content"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -1089,6 +1121,7 @@ def _execute_local_tool(name: str, args: dict[str, Any], base_cwd: str, allow_wr
                 encoding="utf-8",
                 errors="replace",
                 timeout=30,
+                env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False, allow_anthropic=False),
                 **run_kwargs,
             )
             combined = ""
@@ -1535,12 +1568,21 @@ class LocalOpenAIEngine:
         *,
         ok: bool = True,
         error: str = "",
+        turn_token: str = "",
     ) -> None:
+        tok = str(turn_token or "").strip()
+        if not tok:
+            return
         hook = self._turn_complete_hook
         if hook is None:
             return
         try:
-            hook(session_id, turn_text, ok=ok, error=error)
+            hook(session_id, turn_text, ok=ok, error=error, turn_token=tok)
+        except TypeError:
+            try:
+                hook(session_id, turn_text, ok=ok, error=error)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -1597,9 +1639,11 @@ class LocalOpenAIEngine:
 
     def _save_config_locked(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.config_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.config_path)
+        atomic_write_text(
+            self.config_path,
+            json.dumps(self._config, ensure_ascii=False, indent=2),
+            secret=True,
+        )
 
     def get_config(self, *, mask_key: bool = True) -> dict[str, Any]:
         with self._cfg_lock:
@@ -1618,6 +1662,9 @@ class LocalOpenAIEngine:
                 self._config["name"] = str(patch["name"] or "Strata").strip()[:60]
             if "baseUrl" in patch:
                 v1, _ = _normalize_urls(str(patch["baseUrl"] or ""))
+                ok_u, reason_u = _validate_llm_http_url(v1)
+                if not ok_u:
+                    raise ValueError(f"無效的本地模型 baseUrl：{reason_u}")
                 self._config["baseUrl"] = v1
             if "apiKey" in patch:
                 # Only update if explicitly passed; allow "__CLEAR__" to remove saved key
@@ -1752,7 +1799,7 @@ class LocalOpenAIEngine:
         host_unreachable = False
         try:
             req = urllib.request.Request(f"{root_url}/health", headers=headers, method="GET")
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
+            with _safe_llm_urlopen(req, timeout=1.0) as resp:
                 raw = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
                 if isinstance(raw, dict):
                     health_info = raw
@@ -1770,7 +1817,7 @@ class LocalOpenAIEngine:
         if not host_unreachable:
             try:
                 req = urllib.request.Request(f"{v1_url}/models", headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=1.2) as resp:
+                with _safe_llm_urlopen(req, timeout=1.2) as resp:
                     raw = json.loads(resp.read(262144).decode("utf-8", errors="replace"))
                     data_list = raw.get("data") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
                     for item in data_list or []:
@@ -1933,8 +1980,8 @@ class LocalOpenAIEngine:
                 pass
         t0 = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            with _safe_llm_urlopen(req, timeout=eff_timeout) as resp:
+                body = json.loads(resp.read(_MAX_LLM_RESP_BYTES).decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             detail = exc.read(1024).decode("utf-8", errors="replace")
             raise RuntimeError(f"Strata HTTP {exc.code}: {detail[:200]}") from exc
@@ -2310,8 +2357,8 @@ class LocalOpenAIEngine:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=180.0) as resp:
-                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                with _safe_llm_urlopen(req, timeout=180.0) as resp:
+                    body = json.loads(resp.read(_MAX_LLM_RESP_BYTES).decode("utf-8", errors="replace"))
             except Exception as exc:
                 return False, f"隔離子代理請求失敗：{exc}"
 
@@ -2529,6 +2576,8 @@ class LocalOpenAIEngine:
             return ok_n, msg_n, []
 
         if fn_name == "present_canvas":
+            if not allow_write:
+                return False, "安全護欄：唯讀模式 (agent_readonly) 禁止寫入畫布或啟動 CDP 驗證，請切換至完整代理模式後重試。", []
             c_title = str(parsed_args.get("title") or "研究畫布").strip()
             c_content = str(parsed_args.get("content") or "")
             c_doc_id = str(parsed_args.get("doc_id") or "").strip()
@@ -3422,7 +3471,7 @@ class LocalOpenAIEngine:
         allowed_replay_tools = (
             {"list_dir", "read_file", "search_files", "web_search", "fetch_url", "cdp_read_page", "write_research_note", "present_canvas", "ask_question", "inspect_video", "view_image", "view_pdf", "todo_write", "ask_subagent", "schedule_manage", "goal_manage", "write_file", "edit_file", "run_command"}
             if agent_mode == "agent_auto"
-            else ({"list_dir", "read_file", "search_files", "web_search", "fetch_url", "cdp_read_page", "write_research_note", "present_canvas", "ask_question", "inspect_video", "view_image", "view_pdf", "todo_write", "ask_subagent", "schedule_manage", "goal_manage"} if agent_mode == "agent_readonly" else set())
+            else ({"list_dir", "read_file", "search_files", "web_search", "fetch_url", "cdp_read_page", "write_research_note", "ask_question", "inspect_video", "view_image", "view_pdf", "todo_write", "ask_subagent", "schedule_manage", "goal_manage"} if agent_mode == "agent_readonly" else set())
         )
         last_asst_mode = ""
         last_asst_model = ""
@@ -3660,6 +3709,8 @@ class LocalOpenAIEngine:
         *,
         inject_memory: bool = False,
         cwd: str = "",
+        turn_token: str = "",
+        force_agent_mode: str = "",
     ) -> dict[str, Any]:
         sess = self.get_session(session_id)
         if sess is None:
@@ -3669,6 +3720,7 @@ class LocalOpenAIEngine:
         img_count = sum(1 for b in blocks if b.get("type") == "image")
         preview = (" ".join(text_parts).strip() or f"[圖片 x{img_count}]")[:160]
         use_cwd = (cwd or "").strip() or str(sess.get("cwd") or self._default_cwd)
+        forced_mode = force_agent_mode if force_agent_mode in VALID_AGENT_MODES else ""
 
         with self._turn_lock:
             if session_id in self._busy_sessions:
@@ -3680,6 +3732,8 @@ class LocalOpenAIEngine:
                     "prompt": list(blocks),
                     "injectMemory": inject_memory,
                     "cwd": use_cwd,
+                    "turnToken": str(turn_token or ""),
+                    "forceAgentMode": forced_mode,
                     "preview": preview,
                     "imageCount": img_count,
                 }
@@ -3712,7 +3766,7 @@ class LocalOpenAIEngine:
 
         threading.Thread(
             target=self._run_stream_turn,
-            args=(session_id, blocks, inject_memory, cancel_ev, use_cwd),
+            args=(session_id, blocks, inject_memory, cancel_ev, use_cwd, str(turn_token or ""), forced_mode),
             daemon=True,
         ).start()
         return {"status": "dispatched", "sessionId": session_id, "isLocal": True}
@@ -3938,8 +3992,8 @@ class LocalOpenAIEngine:
                 method="POST",
             )
             t0 = time.monotonic()
-            with urllib.request.urlopen(req, timeout=180.0) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            with _safe_llm_urlopen(req, timeout=180.0) as resp:
+                body = json.loads(resp.read(_MAX_LLM_RESP_BYTES).decode("utf-8", errors="replace"))
             if cancel_ev.is_set():
                 if not silent_auto:
                     self._broadcast("prompt_done", {"sessionId": session_id, "interrupted": True, "isLocal": True})
@@ -4095,6 +4149,8 @@ class LocalOpenAIEngine:
         inject_memory: bool,
         cancel_ev: threading.Event,
         cwd: str = "",
+        turn_token: str = "",
+        force_agent_mode: str = "",
     ) -> None:
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
         u_text = "\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text").strip()
@@ -4116,7 +4172,11 @@ class LocalOpenAIEngine:
             thought_level = str(sess.get("thoughtLevel") or self._config.get("thoughtLevel") or "default")
             if thought_level not in VALID_THOUGHT_LEVELS:
                 thought_level = "default"
-            agent_mode = str(sess.get("agentMode") or self._config.get("agentMode") or "agent_auto")
+            agent_mode = (
+                force_agent_mode
+                if force_agent_mode in VALID_AGENT_MODES
+                else str(sess.get("agentMode") or self._config.get("agentMode") or "agent_auto")
+            )
             if agent_mode not in VALID_AGENT_MODES:
                 agent_mode = "agent_auto"
 
@@ -4334,8 +4394,13 @@ class LocalOpenAIEngine:
                 tc_acc: dict[int, dict[str, Any]] = {}
                 round_comp_tok = 0
 
-                with urllib.request.urlopen(req, timeout=300.0) as resp:
-                    for raw_line in resp:
+                with _safe_llm_urlopen(req, timeout=300.0) as resp:
+                    while True:
+                        raw_line = resp.readline(_MAX_SSE_LINE_BYTES + 1)
+                        if not raw_line:
+                            break
+                        if len(raw_line) > _MAX_SSE_LINE_BYTES:
+                            raise ValueError("串流單行資料超過 2 MB 上限")
                         if cancel_ev.is_set():
                             interrupted = True
                             break
@@ -4984,6 +5049,7 @@ class LocalOpenAIEngine:
                 (pure_final_text or final_text or "").strip(),
                 ok=not interrupted,
                 error="本地對話回合已中斷" if interrupted else "",
+                turn_token=turn_token,
             )
             tool_tag = f" · 🔧 {len(all_tools)}工具" if all_tools else ""
             self._broadcast(
@@ -5001,7 +5067,13 @@ class LocalOpenAIEngine:
                 "prompt_error",
                 {"sessionId": session_id, "error": f"本地模型呼叫失敗：{exc}", "isLocal": True},
             )
-            self._notify_turn_complete(session_id, "", ok=False, error=f"本地模型呼叫失敗：{exc}")
+            self._notify_turn_complete(
+                session_id,
+                "",
+                ok=False,
+                error=f"本地模型呼叫失敗：{exc}",
+                turn_token=turn_token,
+            )
         finally:
             self._finish_turn(session_id)
 
@@ -5054,6 +5126,8 @@ class LocalOpenAIEngine:
                     bool(next_item.get("injectMemory", False)),
                     next_ev,
                     str(next_item.get("cwd") or ""),
+                    str(next_item.get("turnToken") or ""),
+                    str(next_item.get("forceAgentMode") or ""),
                 ),
                 daemon=True,
             ).start()

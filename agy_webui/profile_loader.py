@@ -11,8 +11,13 @@ import importlib.util
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
+
+from security_utils import atomic_write_text
+
+_PROFILE_WRITE_LOCK = threading.RLock()
 
 # Core built-in UX (quoteAnnotator, chatRuler, emojiPicker) are always-on with zero external deps.
 # Optional modules below are user-selectable based on workflow and external tool availability.
@@ -146,36 +151,39 @@ def save_profile_ui(
     base.mkdir(parents=True, exist_ok=True)
     prof_path = base / "profile.json"
 
-    existing: dict[str, Any] = {}
-    if prof_path.is_file():
-        try:
-            raw = json.loads(prof_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                existing = raw
-            else:
+    with _PROFILE_WRITE_LOCK:
+        existing: dict[str, Any] = {}
+        if prof_path.is_file():
+            try:
+                raw = json.loads(prof_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+                else:
+                    _backup_corrupted_profile(prof_path)
+                    existing = {}
+            except Exception:
                 _backup_corrupted_profile(prof_path)
                 existing = {}
-        except Exception:
-            _backup_corrupted_profile(prof_path)
-            existing = {}
 
-    if "schemaVersion" not in existing:
-        existing["schemaVersion"] = 1
+        if "schemaVersion" not in existing:
+            existing["schemaVersion"] = 1
 
-    if isinstance(patch, dict):
-        if "uiTheme" in patch and patch["uiTheme"] in VALID_THEMES:
-            existing["uiTheme"] = patch["uiTheme"]
-        if isinstance(patch.get("modules"), dict):
-            cur_mods = dict(load_profile(base)["modules"])
-            for k in DEFAULT_MODULES:
-                if k in patch["modules"]:
-                    cur_mods[k] = bool(patch["modules"][k])
-            existing["modules"] = cur_mods
+        if isinstance(patch, dict):
+            if "uiTheme" in patch and patch["uiTheme"] in VALID_THEMES:
+                existing["uiTheme"] = patch["uiTheme"]
+            if isinstance(patch.get("modules"), dict):
+                cur_mods = dict(load_profile(base)["modules"])
+                for k in DEFAULT_MODULES:
+                    if k in patch["modules"]:
+                        cur_mods[k] = bool(patch["modules"][k])
+                existing["modules"] = cur_mods
 
-    tmp_path = prof_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp_path.replace(prof_path)
-    return load_profile(base)
+        atomic_write_text(
+            prof_path,
+            json.dumps(existing, ensure_ascii=False, indent=2) + "\n",
+            secret=False,
+        )
+        return load_profile(base)
 
 
 def normalize_blackout_windows(raw_list: Any) -> list[dict[str, Any]]:

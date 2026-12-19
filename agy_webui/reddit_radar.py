@@ -28,6 +28,13 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import ipaddress
+
+from security_utils import (
+    build_safe_child_env,
+    is_blocked_public_ip,
+    isolated_cdp_session,
+    validate_public_http_url as _sec_validate_public_http_url,
+)
 import json
 import os
 import re
@@ -642,45 +649,18 @@ _XML_UNSAFE_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 def _is_non_public_ip(ip_str: str) -> bool:
     try:
-        ip = ipaddress.ip_address(ip_str)
+        ip = ipaddress.ip_address(str(ip_str or "").split("%", 1)[0])
     except ValueError:
         return True
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return is_blocked_public_ip(ip)
 
 
 def _validate_public_http_url(url: str, *, resolve_dns: bool = True) -> str:
-    """Validate that `url` is a public http(s) URL and does not target private/loopback IPs (SSRF guard)."""
+    """Validate that `url` is a public http(s) URL and does not target private/loopback/mapped/unspecified IPs."""
     clean = str(url or "").strip()
-    parsed = urllib.parse.urlsplit(clean)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("Only public http(s) URLs are allowed")
-    host = parsed.hostname.strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        raise ValueError(f"Blocked non-public host: {host}")
-    try:
-        ipaddress.ip_address(host)
-        if _is_non_public_ip(host):
-            raise ValueError(f"Blocked private/reserved IP: {host}")
-        return clean
-    except ValueError as ip_exc:
-        if "Blocked" in str(ip_exc):
-            raise
-    if resolve_dns:
-        try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-        except OSError as exc:
-            raise ValueError(f"DNS resolution failed for {host}: {exc}") from exc
-        for info in infos:
-            addr = info[4][0]
-            if _is_non_public_ip(addr):
-                raise ValueError(f"Blocked URL resolving to private/reserved IP ({host} -> {addr})")
+    ok, reason = _sec_validate_public_http_url(clean, resolve_dns=resolve_dns, allow_http=True)
+    if not ok:
+        raise ValueError(reason or "Only public http(s) URLs are allowed")
     return clean
 
 
@@ -1349,6 +1329,7 @@ class RedditRadarEngine:
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
             "stdin": subprocess.DEVNULL,
+            "env": build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
         }
         if os.name == "nt":
             popen_kw["creationflags"] = (
@@ -1873,13 +1854,19 @@ class RedditRadarEngine:
                 if c.get("deepReadOk") and len(str(c.get("deepBody") or "")) >= 120:
                     continue
                 url = str(c.get("url") or "").strip()
-                if not (url.startswith("http://") or url.startswith("https://")):
+                try:
+                    url = _validate_public_http_url(url, resolve_dns=True)
+                except ValueError:
                     continue
                 adp = adapters_map.get(str(c.get("adapterId") or ""))
                 detail_js = str((adp or {}).get("detailJs") or "").strip() or _GENERIC_DETAIL_JS
                 try:
                     sess.call("Page.navigate", {"url": url})
                     time.sleep(min(4.0, max(1.0, float((adp or {}).get("waitMs") or 2000) / 1000.0)))
+                    loc_ev = sess.call("Runtime.evaluate", {"expression": "String(window.location.href || '')", "returnByValue": True})
+                    final_href = str((loc_ev.get("result") or {}).get("value") or "").strip()
+                    if final_href and final_href != "about:blank":
+                        _validate_public_http_url(final_href, resolve_dns=True)
                     ev = sess.call("Runtime.evaluate", {"expression": detail_js, "awaitPromise": True, "returnByValue": True})
                     data = json.loads((ev.get("result") or {}).get("value") or "{}")
                     if data.get("ok"):
@@ -1913,13 +1900,10 @@ class RedditRadarEngine:
 
         extras = [s for s in (extra_sources or []) if isinstance(s, dict) and s.get("enabled", True)]
 
-        tab = client.open_tab("about:blank", activate=False)
         candidates: list[dict[str, Any]] = []
         stats: dict[str, Any] = {}
         deep_reads = 0
-        try:
-            sess = client.get_session(tab)
-
+        with isolated_cdp_session(client) as sess:
             # 0. Priority #1: Public X (Twitter) engineer profiles (no login needed!)
             for src in [s for s in extras if str(s.get("type") or "").lower() == "x_profiles"]:
                 slabel = str(src.get("label") or "X 一手工程師")
@@ -2082,8 +2066,13 @@ class RedditRadarEngine:
                 aid = adp["id"]
                 slabel = f"{adp.get('icon', '🧩')} {adp['name']}".strip()
                 try:
-                    sess.call("Page.navigate", {"url": adp["url"]})
+                    safe_adp_url = _validate_public_http_url(adp["url"], resolve_dns=True)
+                    sess.call("Page.navigate", {"url": safe_adp_url})
                     time.sleep(max(0.8, min(12.0, float(adp.get("waitMs") or 2200) / 1000.0)))
+                    loc_ev = sess.call("Runtime.evaluate", {"expression": "String(window.location.href || '')", "returnByValue": True})
+                    final_href = str((loc_ev.get("result") or {}).get("value") or "").strip()
+                    if final_href and final_href != "about:blank":
+                        _validate_public_http_url(final_href, resolve_dns=True)
                     ev = sess.call("Runtime.evaluate", {"expression": adp["listJs"], "awaitPromise": True, "returnByValue": True})
                     raw_val = (ev.get("result") or {}).get("value")
                     data = json.loads(raw_val) if isinstance(raw_val, str) else (raw_val if isinstance(raw_val, dict) else {})
@@ -2131,17 +2120,12 @@ class RedditRadarEngine:
                     errors.append(f"{slabel}: {exc}")
                     self._record_adapter_health(aid, ok=False, count=0, error=str(exc)[:180])
 
-            # Stage 1 evaluation + Stage 1B deep-read inside the SAME single background tab
+            # Stage 1 evaluation + Stage 1B deep-read inside the SAME single isolated incognito tab
             if all_posts:
                 candidates, stats = self.evaluate_candidates(list(all_posts.values()), now_ts=time.time())
                 if candidates and deep_read_max > 0:
                     deep_reads = self._deep_read_candidates_in_session(sess, candidates, max_reads=deep_read_max)
                     stats["deepReadCount"] = deep_reads
-        finally:
-            try:
-                client.close_tab(tab["id"])
-            except Exception:
-                pass
 
         return {
             "ok": len(all_posts) > 0,
@@ -3626,24 +3610,23 @@ class RedditRadarEngine:
         from cdp_core.browser import BrowserClient
 
         client = BrowserClient(self._cdp_url())
-        tab = client.open_tab("about:blank", activate=False)
         try:
-            sess = client.get_session(tab)
-            sess.call("Page.navigate", {"url": adp["url"]})
-            time.sleep(max(0.8, min(12.0, float(adp.get("waitMs") or 2200) / 1000.0)))
-            ev = sess.call("Runtime.evaluate", {"expression": adp["listJs"], "awaitPromise": True, "returnByValue": True})
-            raw_val = (ev.get("result") or {}).get("value")
-            data = json.loads(raw_val) if isinstance(raw_val, str) else (raw_val if isinstance(raw_val, dict) else {})
-            posts = data.get("posts") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            samples = [p for p in (posts or []) if isinstance(p, dict)][:5]
-            return {"ok": True, "count": len(posts or []), "samples": samples, "blocked": bool(isinstance(data, dict) and data.get("blocked"))}
+            safe_adp_url = _validate_public_http_url(adp["url"], resolve_dns=True)
+            with isolated_cdp_session(client) as sess:
+                sess.call("Page.navigate", {"url": safe_adp_url})
+                time.sleep(max(0.8, min(12.0, float(adp.get("waitMs") or 2200) / 1000.0)))
+                loc_ev = sess.call("Runtime.evaluate", {"expression": "String(window.location.href || '')", "returnByValue": True})
+                final_href = str((loc_ev.get("result") or {}).get("value") or "").strip()
+                if final_href and final_href != "about:blank":
+                    _validate_public_http_url(final_href, resolve_dns=True)
+                ev = sess.call("Runtime.evaluate", {"expression": adp["listJs"], "awaitPromise": True, "returnByValue": True})
+                raw_val = (ev.get("result") or {}).get("value")
+                data = json.loads(raw_val) if isinstance(raw_val, str) else (raw_val if isinstance(raw_val, dict) else {})
+                posts = data.get("posts") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                samples = [p for p in (posts or []) if isinstance(p, dict)][:5]
+                return {"ok": True, "count": len(posts or []), "samples": samples, "blocked": bool(isinstance(data, dict) and data.get("blocked"))}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        finally:
-            try:
-                client.close_tab(tab["id"])
-            except Exception:
-                pass
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

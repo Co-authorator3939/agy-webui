@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import build_safe_child_env
+
 
 SAFE_SID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 ALLOWED_MODES = {"pack", "sheet_only", "raw"}
@@ -405,15 +407,32 @@ class VideoPrepJobManager:
         for proc in procs:
             if proc is not None and proc.poll() is None:
                 try:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=1.2)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+                    if os.name == "nt":
+                        tk_kw: dict[str, Any] = {
+                            "stdout": subprocess.DEVNULL,
+                            "stderr": subprocess.DEVNULL,
+                            "timeout": 4.0,
+                            "env": build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
+                            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        }
                         try:
-                            proc.wait(timeout=1.0)
+                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], **tk_kw)
+                        except Exception:
+                            proc.kill()
+                        try:
+                            proc.wait(timeout=1.5)
                         except Exception:
                             pass
+                    else:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=1.2)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            try:
+                                proc.wait(timeout=1.0)
+                            except Exception:
+                                pass
                 except Exception:
                     pass
 

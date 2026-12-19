@@ -23,7 +23,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+from security_utils import atomic_write_text, Callable
 
 API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -124,9 +126,11 @@ class GeminiApiEngine:
         return cfg
 
     def _save_config_locked(self) -> None:
-        tmp = self.config_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.config_path)
+        atomic_write_text(
+            self.config_path,
+            json.dumps(self._config, ensure_ascii=False, indent=2),
+            secret=True,
+        )
 
     def _ensure_today_usage_locked(self) -> dict[str, Any]:
         today = _today_str()

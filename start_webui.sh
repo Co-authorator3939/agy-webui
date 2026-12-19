@@ -32,6 +32,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "[ERROR] Invalid port: ${PORT} (must be integer 1-65535)"
+  exit 1
+fi
+
 if command -v python3 >/dev/null 2>&1; then
   PY_CMD="python3"
 elif command -v python >/dev/null 2>&1; then

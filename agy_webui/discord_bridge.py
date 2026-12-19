@@ -48,6 +48,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import atomic_write_text, is_private_or_local_host, redact_secrets
+
 try:
     import web_search_free as _wsf  # type: ignore
 except Exception:
@@ -74,6 +76,11 @@ MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024  # 12 MB safety cap
 MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024  # 6 MB for base64 vision forwarding
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB outbound upload cap (Discord free server limit)
 MAX_WS_MSG_BYTES = 16 * 1024 * 1024  # 16 MB max assembled WS payload
+MAX_WS_FRAGMENTS = 256
+MAX_WS_FRAG_TOTAL_SEC = 30.0
+MAX_INBOX_TOTAL_BYTES = 256 * 1024 * 1024  # 256 MB cap for data/discord_inbox/
+MAX_INBOX_FILES = 500
+INBOX_TTL_SEC = 14 * 24 * 3600  # 14 days TTL for cached inbound Discord attachments
 IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
 USER_AGENT = "DiscordBot (https://github.com/antigravity-webui, 0.11.0)"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -90,7 +97,7 @@ CHANNELS_TAG_RE = re.compile(r"\[\[\s*CHANNELS(?:\s*:[^\]]{0,40})?\s*\]\]", re.I
 REACT_TAG_RE = re.compile(r"\[\[\s*REACT\s*:\s*([^\]]{1,80})\s*\]\]", re.IGNORECASE)
 SKIP_TAG_RE = re.compile(r"\[\[\s*SKIP(?:\s*:[^\]]{0,120})?\s*\]\]", re.IGNORECASE)
 ALLOWLIST_ADD_TAG_RE = re.compile(r"\[\[\s*ALLOWLIST_ADD\s*:\s*(\d{15,22})(?:\s*\|\s*([^\]]{0,120}))?\s*\]\]", re.IGNORECASE)
-CODE_SPAN_OR_FENCE_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+CODE_SPAN_OR_FENCE_RE = re.compile(r"(?P<fence>`{3,})[\s\S]*?(?P=fence)|(?P<tick>`+)(?:(?!\n)[\s\S])+?(?P=tick)")
 
 
 def _mask_code_segments(text: str) -> str:
@@ -144,10 +151,9 @@ def _validate_discord_cdn_url(url: str) -> tuple[bool, str]:
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or host not in ALLOWED_DISCORD_CDN_HOSTS:
         return False, f"不允許的附件網域：{host or '(invalid)'}"
-    if _wsf is not None:
-        blocked, reason = _wsf._is_private_or_local_host(host)
-        if blocked:
-            return False, reason
+    blocked, reason = is_private_or_local_host(host, resolve_dns=True)
+    if blocked:
+        return False, reason
     return True, ""
 
 
@@ -340,9 +346,16 @@ def _liveliness_tier_label(threshold: int) -> str:
     return f"極度克制（門檻 {n}，除非明確針對你或求助否則 [[SKIP]]）"
 
 
+_EXTERNAL_DIRECTIVE_TAG_RE = re.compile(
+    r"\[\[\s*(AGY_ACTION|RECALL|EDIT|SEARCH|FETCH|HISTORY|USER|CHANNELS|REACT|SKIP|ALLOWLIST_ADD|DM)\b",
+    re.IGNORECASE,
+)
+
+
 def _sanitize_external_text(text: str) -> str:
-    """Neutralize XML/directive lookalikes in untrusted Discord messages against prompt injection."""
+    """Neutralize XML/directive lookalikes (including whitespace-padded [[ TAG]]) in untrusted Discord messages."""
     s = str(text or "")
+    s = _EXTERNAL_DIRECTIVE_TAG_RE.sub(lambda m: f"［［{m.group(1)}", s)
     replacements = (
         ("<discord_msg", "＜discord_msg"),
         ("</discord_msg", "＜/discord_msg"),
@@ -354,18 +367,6 @@ def _sanitize_external_text(text: str) -> str:
         ("</director_note", "＜/director_note"),
         ("<system", "＜system"),
         ("</system", "＜/system"),
-        ("[[AGY_ACTION:", "［［AGY_ACTION:"),
-        ("[[RECALL:", "［［RECALL:"),
-        ("[[EDIT:", "［［EDIT:"),
-        ("[[SEARCH:", "［［SEARCH:"),
-        ("[[FETCH:", "［［FETCH:"),
-        ("[[HISTORY:", "［［HISTORY:"),
-        ("[[USER:", "［［USER:"),
-        ("[[CHANNELS", "［［CHANNELS"),
-        ("[[REACT:", "［［REACT:"),
-        ("[[SKIP", "［［SKIP"),
-        ("[[ALLOWLIST_ADD:", "［［ALLOWLIST_ADD:"),
-        ("[[DM:", "［［DM:"),
         ("<<", "«"),
         (">>", "»"),
     )
@@ -863,18 +864,22 @@ class _MinimalWS:
         Returns (opcode, payload) or None on timeout. Raises _WSClosed on close/EOF.
         """
         deadline = time.monotonic() + timeout
+        frag_deadline = 0.0
         frag_opcode: int | None = None
         frag_parts: list[bytes] = []
         frag_total = 0
 
         while True:
             try:
-                hdr = self._read_exact(2, deadline)
+                read_dl = min(deadline, frag_deadline) if frag_opcode is not None else deadline
+                hdr = self._read_exact(2, read_dl)
             except TimeoutError:
                 if frag_opcode is None:
                     return None
-                # Mid-message fragment: extend deadline slightly to finish frame
-                deadline = time.monotonic() + 10.0
+                if time.monotonic() >= frag_deadline:
+                    self.close(1008, "fragmented message timeout")
+                    raise _WSClosed(1008, "fragmented message timeout")
+                deadline = min(frag_deadline, time.monotonic() + 5.0)
                 continue
 
             b0, b1 = hdr[0], hdr[1]
@@ -918,9 +923,10 @@ class _MinimalWS:
                 frag_opcode = opcode
                 frag_parts = [payload]
                 frag_total = len(payload)
+                frag_deadline = time.monotonic() + MAX_WS_FRAG_TOTAL_SEC
             elif opcode == 0x0 and frag_opcode is not None:
                 frag_total += len(payload)
-                if frag_total > MAX_WS_MSG_BYTES:
+                if frag_total > MAX_WS_MSG_BYTES or len(frag_parts) >= MAX_WS_FRAGMENTS:
                     self.close(1009, "fragmented message too big")
                     raise _WSClosed(1009, "fragmented message too big")
                 frag_parts.append(payload)
@@ -1010,9 +1016,9 @@ class DiscordBridgeEngine:
         self._model_allowlist_daily: dict[str, Any] = {"date": time.strftime("%Y-%m-%d"), "count": 0}
         self._load_feed_into_memory()
 
-        # ACP waiter hooks: session_id -> list[(Event, result_dict)]
+        # ACP waiter hooks keyed strictly by unique turn_token -> (session_id, Event, result_dict)
         self._acp_wait_lock = threading.Lock()
-        self._acp_waiters: dict[str, list[tuple[threading.Event, dict[str, Any]]]] = {}
+        self._acp_waiters: dict[str, tuple[str, threading.Event, dict[str, Any]]] = {}
 
         # Daily counters
         self._stats = {
@@ -1043,7 +1049,7 @@ class DiscordBridgeEngine:
             "listenThreshold": 55,  # 20..90 weighted threshold or context liveliness level
             "wakeWords": [],  # custom nicknames that boost listen score
             "allowModelSkip": True,  # allow model to reply [[SKIP]] when overheard
-            "allowModelAllowlist": True,  # allow model to dynamically add peers to listenAllowlist (zero admin privilege)
+            "allowModelAllowlist": False,  # opt-in: allow model to dynamically add batch humans to listenAllowlist (zero admin privilege)
             "dmPolicy": "allowlist_only",  # allowlist_only | off | open
             "ownerUserIds": [],  # static Owner IDs (highest privilege; WebUI-manual-only)
             "allowedUserIds": [],  # backward-compat alias synced with ownerUserIds
@@ -1098,7 +1104,7 @@ class DiscordBridgeEngine:
                     cfg["listenThreshold"] = 55
                 cfg["wakeWords"] = _parse_wake_words(raw.get("wakeWords"))
                 cfg["allowModelSkip"] = bool(raw.get("allowModelSkip", True))
-                cfg["allowModelAllowlist"] = bool(raw.get("allowModelAllowlist", True))
+                cfg["allowModelAllowlist"] = bool(raw.get("allowModelAllowlist", False))
                 dm = str(raw.get("dmPolicy") or "allowlist_only").strip().lower()
                 cfg["dmPolicy"] = dm if dm in ("allowlist_only", "off", "open") else "allowlist_only"
                 # Seamless migration: legacy allowedUserIds -> ownerUserIds (keep synced alias)
@@ -1144,13 +1150,11 @@ class DiscordBridgeEngine:
             to_save = dict(self._config)
             if self._token_from_env:
                 to_save["botToken"] = ""
-            tmp = self.config_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(to_save, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-            try:
-                os.chmod(tmp, 0o600)
-            except Exception:
-                pass
-            tmp.replace(self.config_path)
+            atomic_write_text(
+                self.config_path,
+                json.dumps(to_save, ensure_ascii=False, indent=2, default=str),
+                secret=True,
+            )
         except Exception:
             pass
 
@@ -1212,6 +1216,7 @@ class DiscordBridgeEngine:
             self._stats[key] = int(self._stats.get(key, 0)) + 1
 
     def _record_event(self, kind: str, channel: str, author: str, preview: str) -> None:
+        safe_preview = redact_secrets(str(preview or ""))[:120]
         with self._lock:
             self._recent_events.appendleft(
                 {
@@ -1219,7 +1224,7 @@ class DiscordBridgeEngine:
                     "kind": kind,
                     "channel": str(channel or "")[:40],
                     "author": str(author or "")[:40],
-                    "preview": str(preview or "")[:120],
+                    "preview": safe_preview,
                 }
             )
 
@@ -2450,14 +2455,15 @@ class DiscordBridgeEngine:
         cfg: dict[str, Any],
     ) -> list[str]:
         """Safely process [[ALLOWLIST_ADD:uid|reason]] with strict zero-privilege-escalation guardrails."""
-        if not cfg.get("allowModelAllowlist", True):
+        if not cfg.get("allowModelAllowlist", False):
             return []
         matches = ALLOWLIST_ADD_TAG_RE.findall(raw_reply or "")
         if not matches:
             return []
 
-        # Only allow adding real humans who actually participated in this channel context/batch
-        batch_names = {str(b.get("authorId") or ""): str(b.get("authorName") or "") for b in batch}
+        # Only allow adding real humans who actually participated in this exact batch
+        batch_humans = {str(b.get("authorId") or "") for b in batch if not b.get("isBot")}
+        batch_names = {str(b.get("authorId") or ""): str(b.get("authorName") or "") for b in batch if not b.get("isBot")}
         added_names: list[str] = []
         today = time.strftime("%Y-%m-%d")
 
@@ -2474,7 +2480,7 @@ class DiscordBridgeEngine:
                     self._record_event("allowlist", channel_name, "安全護欄", f"模型今日自動加白名單已達上限 ({MAX_MODEL_ALLOWLIST_PER_DAY} 人)")
                     break
                 uid = _clean_snowflake(raw_uid)
-                if not uid or uid == bot_id or uid in owners:
+                if not uid or uid == bot_id or uid in owners or uid not in batch_humans:
                     continue
                 cached = self._users_cache.get(uid) or {}
                 if cached.get("bot"):
@@ -3151,7 +3157,7 @@ class DiscordBridgeEngine:
             if int(ch.get("type") or 0) not in TEXT_CHANNEL_TYPES:
                 continue
             cid_i = str(ch.get("id") or "")
-            if allowed_channels and cid_i not in allowed_channels and cid_i != channel_id:
+            if (not allowed_channels or cid_i not in allowed_channels) and cid_i != channel_id:
                 continue
             out.append({"id": cid_i, "name": str(ch.get("name") or cid_i), "isCurrent": cid_i == channel_id})
         out.sort(key=lambda x: (0 if x["isCurrent"] else 1, x["name"].lower()))
@@ -3172,7 +3178,7 @@ class DiscordBridgeEngine:
                 # Disallow cross-channel history lookup from DM context
                 return None, raw
             if SNOWFLAKE_RE.match(raw):
-                if allowed_channels and raw not in allowed_channels and raw != current_channel_id:
+                if (not allowed_channels or raw not in allowed_channels) and raw != current_channel_id:
                     return None, raw
                 info = self._channels_cache.get(raw)
                 if not isinstance(info, dict):
@@ -3188,7 +3194,7 @@ class DiscordBridgeEngine:
                     continue
                 if str(ch.get("guildId") or "") != cur_gid:
                     continue
-                if allowed_channels and cid not in allowed_channels and cid != current_channel_id:
+                if (not allowed_channels or cid not in allowed_channels) and cid != current_channel_id:
                     continue
                 cname = str(ch.get("name") or "")
                 clow = cname.lower()
@@ -3495,7 +3501,12 @@ class DiscordBridgeEngine:
                 continue
 
             wait_sec = min(60.0, backoff) * (0.85 + random.random() * 0.3)
-            self._stop_evt.wait(timeout=wait_sec)
+            wait_end = time.monotonic() + wait_sec
+            while not self._stop_evt.is_set() and not self._reconnect_evt.is_set():
+                rem = wait_end - time.monotonic()
+                if rem <= 0:
+                    break
+                self._stop_evt.wait(timeout=min(0.5, rem))
             if self._reconnect_evt.is_set():
                 self._reconnect_evt.clear()
                 backoff = 5.0
@@ -3793,7 +3804,6 @@ class DiscordBridgeEngine:
             elif not (
                 bool(cfg.get("allowAllChannels", False))
                 or os.environ.get("AGY_DISCORD_ALLOW_ALL_CHANNELS") == "1"
-                or (guild_id and guild_id in (cfg.get("serverPolicies") or {}))
             ):
                 return
 
@@ -3963,21 +3973,19 @@ class DiscordBridgeEngine:
             self._emit_update()
             return
 
-        # Cloud ACP engine strictly requires Owner to protect local CLI/host tools;
-        # bound local sessions follow accessMode + owner/allowlist rules.
-        bound_sid = str(cfg.get("acpSessionId") or "").strip()
-        is_local_bound = cfg["engine"] == "acp" and bound_sid.startswith("local_")
-        is_cloud_acp = cfg["engine"] == "acp" and not is_local_bound
-        if should_trigger and is_cloud_acp and not is_owner:
+        # Bound session mode (both cloud ACP and local_* sessions) strictly requires Owner
+        # to protect local files, workspace tools, and WebUI session isolation.
+        is_bound_acp = cfg["engine"] == "acp"
+        if should_trigger and is_bound_acp and not is_owner:
             self._bump_stat("blocked")
-            self._record_event("blocked", channel_name, display_name, "雲端 ACP 綁定模式僅限所有者觸發")
+            self._record_event("blocked", channel_name, display_name, "綁定工作階段模式（含 local_*）僅限所有者觸發")
             self._emit_update()
             return
 
         if not should_trigger:
             # Store in TTL-bounded per-channel ring buffer for future mention context
-            # Isolate non-owner messages from polluting owner ring buffer in allowlist_only / cloud ACP modes
-            if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and not is_cloud_acp)):
+            # Isolate non-owner messages from polluting owner ring buffer in allowlist_only / bound ACP modes
+            if cfg["ringMax"] > 0 and (is_owner or (cfg["accessMode"] != "allowlist_only" and not is_bound_acp)):
                 with self._lock:
                     dq = self._ring_buf.setdefault(channel_id, collections.deque(maxlen=cfg["ringMax"]))
                     dq.append(entry)
@@ -4183,6 +4191,45 @@ class DiscordBridgeEngine:
             self._record_event("error", channel_id, author_name, str(exc)[:100])
             self._emit_update()
 
+    def _prune_inbox_dir(self) -> None:
+        """Enforce TTL, file-count, and total-byte caps on `data/discord_inbox/`."""
+        try:
+            if not self.inbox_dir.is_dir():
+                return
+            now = time.time()
+            entries: list[tuple[float, int, Path]] = []
+            total_bytes = 0
+            for fp in self.inbox_dir.iterdir():
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                if now - st.st_mtime > INBOX_TTL_SEC:
+                    try:
+                        fp.unlink()
+                    except OSError:
+                        pass
+                    continue
+                entries.append((st.st_mtime, st.st_size, fp))
+                total_bytes += st.st_size
+            if len(entries) <= MAX_INBOX_FILES and total_bytes <= MAX_INBOX_TOTAL_BYTES:
+                return
+            entries.sort(key=lambda x: x[0])  # oldest first
+            cur_count = len(entries)
+            for _mt, sz, fp in entries:
+                if cur_count <= MAX_INBOX_FILES and total_bytes <= MAX_INBOX_TOTAL_BYTES:
+                    break
+                try:
+                    fp.unlink()
+                    cur_count -= 1
+                    total_bytes -= sz
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
     def _download_attachments(self, raw_atts: list[dict[str, Any]], save_to_disk: bool) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         """Download Discord attachments with dual dedup (ID + SHA-256) and collect vision images."""
         saved_meta: list[dict[str, Any]] = []
@@ -4191,6 +4238,7 @@ class DiscordBridgeEngine:
             return saved_meta, vision_images
         if save_to_disk:
             self.inbox_dir.mkdir(parents=True, exist_ok=True)
+            self._prune_inbox_dir()
 
         for att in raw_atts[:4]:
             if not isinstance(att, dict):
@@ -5113,18 +5161,28 @@ class DiscordBridgeEngine:
             raw_user_query=raw_user_query,
         )
 
-    def on_acp_turn_complete(self, session_id: str, turn_text: str, *, ok: bool = True, error: str = "") -> None:
-        """Hook called by AcpWorker or LocalOpenAIEngine when a bound session prompt turn finishes."""
-        waiter: tuple[threading.Event, dict[str, Any]] | None = None
-        with self._acp_wait_lock:
-            lst = self._acp_waiters.get(session_id)
-            if lst:
-                waiter = lst.pop(0)
-                if not lst:
-                    self._acp_waiters.pop(session_id, None)
-        if not waiter:
+    def on_acp_turn_complete(
+        self,
+        session_id: str,
+        turn_text: str,
+        *,
+        ok: bool = True,
+        error: str = "",
+        turn_token: str = "",
+    ) -> None:
+        """Hook called by AcpWorker or LocalOpenAIEngine when a bound session prompt turn finishes.
+
+        Strictly requires a matching non-empty `turn_token` so private WebUI turns never leak to Discord
+        and late timed-out turns never misroute across channels.
+        """
+        tok = str(turn_token or "").strip()
+        if not tok:
             return
-        evt, res = waiter
+        with self._acp_wait_lock:
+            entry = self._acp_waiters.pop(tok, None)
+        if not entry or entry[0] != session_id:
+            return
+        _sid, evt, res = entry
         res["ok"] = ok
         res["text"] = str(turn_text or "")
         res["error"] = str(error or "")
@@ -5156,8 +5214,9 @@ class DiscordBridgeEngine:
 
         done_evt = threading.Event()
         holder: dict[str, Any] = {}
+        turn_token = secrets.token_hex(12)
         with self._acp_wait_lock:
-            self._acp_waiters.setdefault(sid, []).append((done_evt, holder))
+            self._acp_waiters[turn_token] = (sid, done_evt, holder)
 
         try:
             self._submit_acp_fn(
@@ -5167,6 +5226,7 @@ class DiscordBridgeEngine:
                 inject_memory=False,
                 is_user_turn=True,
                 allow_global_requeue=True,
+                turn_token=turn_token,
             )
             if not done_evt.wait(timeout=240.0):
                 raise RuntimeError("等待 AGY 對話回覆逾時（超過 240 秒）")
@@ -5175,11 +5235,7 @@ class DiscordBridgeEngine:
             return str(holder.get("text") or "").strip()
         finally:
             with self._acp_wait_lock:
-                lst = self._acp_waiters.get(sid)
-                if lst:
-                    self._acp_waiters[sid] = [(e, h) for (e, h) in lst if e is not done_evt]
-                    if not self._acp_waiters[sid]:
-                        self._acp_waiters.pop(sid, None)
+                self._acp_waiters.pop(turn_token, None)
 
     def list_bindable_options(self) -> dict[str, Any]:
         """Return selectable personas and AGY sessions for the WebUI settings dropdown."""

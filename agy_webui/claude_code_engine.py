@@ -22,8 +22,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import atomic_write_text, build_safe_child_env, redact_secrets
+
 CLAUDE_SESSION_PREFIX = "claude_"
 _SAFE_SESSION_RE = re.compile(r"^claude_[A-Za-z0-9_-]{4,64}$")
+_MAX_JSONL_BYTES = 128 * 1024 * 1024      # 128 MB per CLI JSONL cap
+_MAX_JSONL_LINE_CHARS = 2 * 1024 * 1024   # 2M chars per JSONL line cap
+_CLI_FLAGS_FAIL_TTL_SEC = 30.0
 
 CLAUDE_MODEL_OPTIONS: list[tuple[str, str]] = [
     ("default", "✦ Claude 預設模型"),
@@ -80,9 +85,11 @@ def _read_claude_oauth_creds(config_dir: Path | None = None) -> dict[str, Any] |
     base = config_dir if config_dir is not None else _default_claude_config_dir()
     for fname in (".credentials.json", "credentials.json"):
         p = base / fname
-        if not p.is_file():
+        if p.is_symlink() or not p.is_file():
             continue
         try:
+            if not p.resolve().is_relative_to(base.resolve()):
+                continue
             raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             continue
@@ -103,6 +110,7 @@ def _read_claude_oauth_creds(config_dir: Path | None = None) -> dict[str, Any] |
                 capture_output=True,
                 text=True,
                 timeout=2.0,
+                env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False, allow_anthropic=False),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = json.loads(proc.stdout.strip())
@@ -201,11 +209,13 @@ def _iso_from_mtime(mtime: float) -> str:
 
 
 def _parse_cli_jsonl_summary(path: Path) -> dict[str, Any] | None:
+    if path.is_symlink():
+        return None
     try:
         st = path.stat()
     except OSError:
         return None
-    if st.st_size <= 0:
+    if st.st_size <= 0 or st.st_size > _MAX_JSONL_BYTES:
         return None
 
     claude_sid = path.stem
@@ -222,6 +232,8 @@ def _parse_cli_jsonl_summary(path: Path) -> dict[str, Any] | None:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if len(line) > _MAX_JSONL_LINE_CHARS:
+                    continue
                 line = line.strip()
                 if not line:
                     continue
@@ -308,10 +320,20 @@ def _parse_cli_jsonl_messages(path: Path) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     tool_index: dict[str, dict[str, Any]] = {}
     last_asst_msg_id = ""
+    if path.is_symlink():
+        return messages
+    try:
+        st = path.stat()
+        if st.st_size <= 0 or st.st_size > _MAX_JSONL_BYTES:
+            return messages
+    except OSError:
+        return messages
 
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if len(line) > _MAX_JSONL_LINE_CHARS:
+                    continue
                 line = line.strip()
                 if not line:
                     continue
@@ -383,9 +405,9 @@ def _parse_cli_jsonl_messages(path: Path) -> list[dict[str, Any]]:
                                 raw_in_str = ""
                                 if raw_in_obj is not None:
                                     try:
-                                        raw_in_str = json.dumps(raw_in_obj, ensure_ascii=False)[:4000]
+                                        raw_in_str = redact_secrets(json.dumps(raw_in_obj, ensure_ascii=False))[:4000]
                                     except Exception:
-                                        raw_in_str = str(raw_in_obj)[:4000]
+                                        raw_in_str = redact_secrets(str(raw_in_obj))[:4000]
                                 t_entry = {
                                     "toolCallId": tid,
                                     "name": tname,
@@ -446,11 +468,13 @@ def _parse_iso_ts_val(iso_str: str) -> float:
 
 
 def _parse_cli_jsonl_analytics(sid: str, path: Path) -> dict[str, Any] | None:
+    if path.is_symlink():
+        return None
     try:
         st = path.stat()
     except OSError:
         return None
-    if st.st_size <= 0:
+    if st.st_size <= 0 or st.st_size > _MAX_JSONL_BYTES:
         return None
 
     steps: list[dict[str, Any]] = []
@@ -467,6 +491,8 @@ def _parse_cli_jsonl_analytics(sid: str, path: Path) -> dict[str, Any] | None:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if len(line) > _MAX_JSONL_LINE_CHARS:
+                    continue
                 line = line.strip()
                 if not line:
                     continue
@@ -631,15 +657,13 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def _build_claude_env() -> dict[str, str]:
-    out: dict[str, str] = {}
-    for k, v in os.environ.items():
-        ku = k.upper()
-        if ku in _EXCLUDED_CHILD_ENV_KEYS:
-            continue
-        if k in _ALLOWED_CHILD_ENV_KEYS or ku in _ALLOWED_CHILD_ENV_KEYS or ku.startswith(_ALLOWED_CHILD_ENV_PREFIXES):
-            out[k] = v
-    return out
+def _build_claude_env(*, include_credentials: bool = True) -> dict[str, str]:
+    return build_safe_child_env(
+        allow_agy=False,
+        allow_gemini=False,
+        allow_google=False,
+        allow_anthropic=include_credentials,
+    )
 
 
 def _find_claude_binary() -> str:
@@ -684,9 +708,16 @@ def _detect_claude_cli_flags(binary: str) -> frozenset[str] | None:
     key = str(binary or "").strip()
     if not key:
         return None
+    now_mono = time.monotonic()
     with _CLAUDE_CLI_FLAGS_LOCK:
-        if key in _CLAUDE_CLI_FLAGS_CACHE:
-            return _CLAUDE_CLI_FLAGS_CACHE[key]
+        cached_entry = _CLAUDE_CLI_FLAGS_CACHE.get(key)
+        if cached_entry is not None:
+            if isinstance(cached_entry, tuple):
+                exp_ts, cached_val = cached_entry
+                if exp_ts == 0.0 or now_mono < exp_ts:
+                    return cached_val
+            else:
+                return cached_entry
     detected: frozenset[str] | None = None
     try:
         kw: dict[str, Any] = {
@@ -695,7 +726,7 @@ def _detect_claude_cli_flags(binary: str) -> frozenset[str] | None:
             "encoding": "utf-8",
             "errors": "replace",
             "timeout": 5.0,
-            "env": _build_claude_env(),
+            "env": _build_claude_env(include_credentials=False),
         }
         if os.name == "nt":
             kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -707,7 +738,10 @@ def _detect_claude_cli_flags(binary: str) -> frozenset[str] | None:
     except Exception:
         detected = None
     with _CLAUDE_CLI_FLAGS_LOCK:
-        _CLAUDE_CLI_FLAGS_CACHE[key] = detected
+        if detected is not None:
+            _CLAUDE_CLI_FLAGS_CACHE[key] = (0.0, detected)
+        else:
+            _CLAUDE_CLI_FLAGS_CACHE[key] = (time.monotonic() + _CLI_FLAGS_FAIL_TTL_SEC, None)
     return detected
 
 
@@ -716,7 +750,12 @@ def _terminate_proc_tree(proc: subprocess.Popen[str]) -> None:
         return
     try:
         if os.name == "nt":
-            kw: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 5.0}
+            kw: dict[str, Any] = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "timeout": 5.0,
+                "env": _build_claude_env(include_credentials=False),
+            }
             kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], **kw)
             return
@@ -802,6 +841,7 @@ class ClaudeCodeEngine:
         self._live_turns: dict[str, dict[str, Any]] = {}
         self._cli_meta_cache: dict[str, tuple[int, int, dict[str, Any] | None]] = {}
         self._cli_analytics_cache: dict[str, tuple[int, int, dict[str, Any] | None]] = {}
+        self._cli_history_cache: dict[str, tuple[int, int, list[dict[str, Any]]]] = {}
         self._quota_cache: dict[str, Any] | None = None
         self._quota_fetched_at: float = 0.0
         self._quota_backoff_until: float = 0.0
@@ -831,7 +871,7 @@ class ClaudeCodeEngine:
                     "encoding": "utf-8",
                     "errors": "replace",
                     "timeout": 6.0,
-                    "env": _build_claude_env(),
+                    "env": _build_claude_env(include_credentials=False),
                 }
                 if os.name == "nt":
                     kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1066,12 +1106,40 @@ class ClaudeCodeEngine:
         except Exception:
             return None
 
+    def _is_safe_cli_jsonl(self, path: Path) -> bool:
+        try:
+            if path.is_symlink() or not path.is_file():
+                return False
+            proj_root = self._claude_projects_dir.resolve()
+            resolved = path.resolve()
+            return resolved.is_relative_to(proj_root)
+        except OSError:
+            return False
+
+    def _resolve_safe_cwd(self, raw_cwd: str, *, strict: bool = False) -> str:
+        """Constrain Claude CLI execution working directory strictly inside `self.default_cwd`."""
+        base_ws = Path(self.default_cwd).resolve()
+        s = str(raw_cwd or "").strip()
+        if not s:
+            return str(base_ws)
+        if "\x00" in s or s.startswith(("\\\\", "//", "\\\\?\\", "\\\\.\\")):
+            if strict:
+                raise PermissionError("拒絕使用非法或 UNC 工作目錄路徑")
+            return str(base_ws)
+        try:
+            cand = Path(s).resolve()
+            if cand.is_dir() and (cand == base_ws or cand.is_relative_to(base_ws)):
+                return str(cand)
+        except OSError:
+            pass
+        if strict:
+            raise PermissionError("拒絕在目前工作區以外啟動 Claude Code CLI")
+        return str(base_ws)
+
     def _write_session_locked(self, data: dict[str, Any]) -> None:
         sid = str(data.get("sessionId") or "")
         p = self._session_path(sid)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(p)
+        atomic_write_text(p, json.dumps(data, ensure_ascii=False, indent=2), secret=True)
 
     def _load_hidden_cli_locked(self) -> set[str]:
         if not self._hidden_cli_path.is_file():
@@ -1100,7 +1168,7 @@ class ClaudeCodeEngine:
         live_paths: set[str] = set()
 
         try:
-            project_subdirs = [d for d in proj_dir.iterdir() if d.is_dir()]
+            project_subdirs = [d for d in proj_dir.iterdir() if not d.is_symlink() and d.is_dir()]
         except OSError:
             return []
 
@@ -1114,6 +1182,8 @@ class ClaudeCodeEngine:
                 if ".orphaned-" in name or ".superseded-" in name:
                     continue
                 if not _SAFE_CLI_UUID_RE.fullmatch(fp.stem):
+                    continue
+                if not self._is_safe_cli_jsonl(fp):
                     continue
                 key = str(fp)
                 live_paths.add(key)
@@ -1168,7 +1238,7 @@ class ClaudeCodeEngine:
             "jsonlPath": native["jsonlPath"],
             "title": native["title"],
             "customTitle": native.get("customTitle") or "",
-            "cwd": native.get("cwd") or self.default_cwd,
+            "cwd": self._resolve_safe_cwd(str(native.get("cwd") or ""), strict=False),
             "model": native.get("model") or "default",
             "effort": "default",
             "permissionMode": "plan",
@@ -1185,7 +1255,7 @@ class ClaudeCodeEngine:
         sid = f"{CLAUDE_SESSION_PREFIX}{uuid.uuid4().hex[:12]}"
         now = _now_iso()
         chosen_model = model.strip() if model and model.strip() in _VALID_MODELS else "default"
-        chosen_cwd = cwd.strip() if cwd and Path(cwd.strip()).is_dir() else self.default_cwd
+        chosen_cwd = self._resolve_safe_cwd(cwd, strict=bool(cwd and cwd.strip()))
         sess: dict[str, Any] = {
             "sessionId": sid,
             "claudeSessionId": str(uuid.uuid4()),
@@ -1294,7 +1364,7 @@ class ClaudeCodeEngine:
                 if csid:
                     known_claude_sids.add(csid)
                 jp_str = str(raw.get("jsonlPath") or "")
-                if jp_str and Path(jp_str).is_file():
+                if jp_str and self._is_safe_cli_jsonl(Path(jp_str)):
                     jp = Path(jp_str)
                     try:
                         st = jp.stat()
@@ -1450,7 +1520,7 @@ class ClaudeCodeEngine:
                     continue
                 titles[sid] = str(raw.get("customTitle") or raw.get("title") or sid)
                 jp_str = str(raw.get("jsonlPath") or "")
-                if jp_str and Path(jp_str).is_file():
+                if jp_str and self._is_safe_cli_jsonl(Path(jp_str)):
                     seen_jsonl_paths.add(jp_str)
                     jp = Path(jp_str)
                     try:
@@ -1614,8 +1684,30 @@ class ClaudeCodeEngine:
         if sess is None:
             return {"ok": True, "sessionId": session_id, "items": [], "hasMore": False, "nextBefore": 0}
         jp_str = str(sess.get("jsonlPath") or "")
-        if jp_str and Path(jp_str).is_file():
-            msgs = _parse_cli_jsonl_messages(Path(jp_str))
+        msgs: list[dict[str, Any]]
+        if jp_str and self._is_safe_cli_jsonl(Path(jp_str)):
+            jp = Path(jp_str)
+            try:
+                st = jp.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                sig = None
+            cached_msgs: list[dict[str, Any]] | None = None
+            if sig is not None:
+                with self._lock:
+                    hit = self._cli_history_cache.get(jp_str)
+                    if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+                        cached_msgs = hit[2]
+            if cached_msgs is not None:
+                msgs = cached_msgs
+            else:
+                parsed_msgs = _parse_cli_jsonl_messages(jp)
+                if sig is not None:
+                    with self._lock:
+                        if len(self._cli_history_cache) >= 16:
+                            self._cli_history_cache.pop(next(iter(self._cli_history_cache)))
+                        self._cli_history_cache[jp_str] = (sig[0], sig[1], parsed_msgs)
+                msgs = parsed_msgs
         else:
             msgs = list(sess.get("messages") or [])
         total = len(msgs)
@@ -1835,32 +1927,44 @@ class ClaudeCodeEngine:
         cancel_ev: threading.Event,
     ) -> None:
         now_iso = _now_iso()
-        with self._lock:
-            sess = self._read_session_locked(session_id)
-            if sess is None:
-                self._busy_sessions.discard(session_id)
-                self._cancel_flags.pop(session_id, None)
-                self._broadcast("prompt_error", {"sessionId": session_id, "error": "找不到 Claude Code 對話", "isClaude": True})
-                self._pool_changed()
-                return
-            msgs = list(sess.get("messages") or [])
-            if not msgs and not sess.get("customTitle"):
-                first_line = prompt_text.splitlines()[0].strip()[:48]
-                if first_line:
-                    sess["title"] = first_line
-            msgs.append({"role": "user", "text": prompt_text, "createdAt": now_iso})
-            sess["messages"] = msgs
-            sess["updatedAt"] = now_iso
-            self._write_session_locked(sess)
-            sess_copy = dict(sess)
-            self._live_turns[session_id] = {
-                "userBlocks": [dict(b) for b in (blocks or []) if isinstance(b, dict)],
-                "text": "",
-                "thoughts": "",
-                "tools": {},
-                "timeline": [],
-                "startedAt": now_iso,
-            }
+        try:
+            with self._lock:
+                sess = self._read_session_locked(session_id)
+                if sess is None:
+                    self._busy_sessions.discard(session_id)
+                    self._cancel_flags.pop(session_id, None)
+                    self._broadcast("prompt_error", {"sessionId": session_id, "error": "找不到 Claude Code 對話", "isClaude": True})
+                    self._pool_changed()
+                    return
+                msgs = list(sess.get("messages") or [])
+                if not msgs and not sess.get("customTitle"):
+                    first_line = prompt_text.splitlines()[0].strip()[:48]
+                    if first_line:
+                        sess["title"] = first_line
+                msgs.append({"role": "user", "text": prompt_text, "createdAt": now_iso})
+                sess["messages"] = msgs
+                sess["updatedAt"] = now_iso
+                self._write_session_locked(sess)
+                sess_copy = dict(sess)
+                self._live_turns[session_id] = {
+                    "userBlocks": [dict(b) for b in (blocks or []) if isinstance(b, dict)],
+                    "text": "",
+                    "thoughts": "",
+                    "tools": {},
+                    "timeline": [],
+                    "startedAt": now_iso,
+                }
+        except Exception as exc:
+            self._finish_turn(
+                session_id,
+                text="",
+                thought="",
+                tools=[],
+                error=f"寫入 Claude Code 對話失敗：{redact_secrets(str(exc))}",
+                interrupted=False,
+                session_established=False,
+            )
+            return
 
         if cancel_ev.is_set():
             self._finish_turn(session_id, text="", thought="", tools=[], error="", interrupted=True, session_established=False)
@@ -1872,9 +1976,14 @@ class ClaudeCodeEngine:
             self._finish_turn(session_id, text="", thought="", tools=[], error=err_msg, interrupted=False, session_established=False)
             return
 
-        run_cwd = cwd_override.strip() if cwd_override and Path(cwd_override.strip()).is_dir() else str(sess_copy.get("cwd") or self.default_cwd)
-        if not Path(run_cwd).is_dir():
-            run_cwd = self.default_cwd
+        try:
+            if cwd_override and cwd_override.strip():
+                run_cwd = self._resolve_safe_cwd(cwd_override, strict=True)
+            else:
+                run_cwd = self._resolve_safe_cwd(str(sess_copy.get("cwd") or ""), strict=False)
+        except PermissionError as exc:
+            self._finish_turn(session_id, text="", thought="", tools=[], error=str(exc), interrupted=False, session_established=False)
+            return
 
         cmd = self._build_command(claude_bin, sess_copy)
         acc_text: list[str] = []
@@ -1959,8 +2068,9 @@ class ClaudeCodeEngine:
                         continue
 
                     ev_type = ev.get("type")
-                    if ev.get("session_id"):
-                        returned_claude_sid = str(ev["session_id"])
+                    raw_ev_sid = str(ev.get("session_id") or "").strip()
+                    if raw_ev_sid and not raw_ev_sid.startswith("-") and _SAFE_CLI_UUID_RE.fullmatch(raw_ev_sid):
+                        returned_claude_sid = raw_ev_sid
 
                     if ev_type == "system" and ev.get("subtype") == "init":
                         session_established = True
@@ -2015,9 +2125,9 @@ class ClaudeCodeEngine:
                                 raw_in_str = ""
                                 if raw_in_obj is not None:
                                     try:
-                                        raw_in_str = json.dumps(raw_in_obj, ensure_ascii=False)[:4000]
+                                        raw_in_str = redact_secrets(json.dumps(raw_in_obj, ensure_ascii=False))[:4000]
                                     except Exception:
-                                        raw_in_str = str(raw_in_obj)[:4000]
+                                        raw_in_str = redact_secrets(str(raw_in_obj))[:4000]
                                 tool_entry = {
                                     "toolCallId": tid,
                                     "name": tname,
@@ -2063,10 +2173,10 @@ class ClaudeCodeEngine:
                                 tools_map[tid]["status"] = status
                                 out_val = blk.get("content")
                                 if isinstance(out_val, str):
-                                    tools_map[tid]["rawOutput"] = out_val[:4000]
+                                    tools_map[tid]["rawOutput"] = redact_secrets(out_val)[:4000]
                                 elif isinstance(out_val, list):
                                     parts = [str(x.get("text") or "") for x in out_val if isinstance(x, dict) and x.get("type") == "text"]
-                                    tools_map[tid]["rawOutput"] = "\n".join(parts)[:4000]
+                                    tools_map[tid]["rawOutput"] = redact_secrets("\n".join(parts))[:4000]
                             self._update_live_turn(session_id, tool_status=(tid, status))
                             self._broadcast(
                                 "session_update",
@@ -2082,7 +2192,7 @@ class ClaudeCodeEngine:
                             except (TypeError, ValueError):
                                 pass
                         if ev.get("is_error"):
-                            result_error = str(ev.get("result") or "Claude Code 回傳錯誤")
+                            result_error = redact_secrets(str(ev.get("result") or "Claude Code 回傳錯誤"))
                         else:
                             session_established = True
                             if not acc_text and ev.get("result"):
@@ -2101,7 +2211,7 @@ class ClaudeCodeEngine:
             err_thread.join(timeout=1.5)
             interrupted = cancel_ev.is_set()
             if not interrupted and not result_error and rc != 0:
-                stderr_tail = " | ".join(s for s in stderr_lines[-5:] if s)
+                stderr_tail = redact_secrets(" | ".join(s for s in stderr_lines[-5:] if s))
                 hint = "（若顯示未知參數，請更新 Claude Code CLI 至 v2.1.259+）" if "unknown option" in stderr_tail.lower() else ""
                 result_error = f"Claude Code 執行失敗 (exit {rc}){': ' + stderr_tail if stderr_tail else ''}{hint}"
 
@@ -2124,7 +2234,7 @@ class ClaudeCodeEngine:
                 text="".join(acc_text),
                 thought="".join(acc_thought),
                 tools=list(tools_map.values()),
-                error=f"啟動 Claude Code 失敗：{exc}",
+                error=f"啟動 Claude Code 失敗：{redact_secrets(str(exc))}",
                 interrupted=cancel_ev.is_set(),
                 session_established=session_established,
             )
@@ -2181,7 +2291,7 @@ class ClaudeCodeEngine:
 
             sess = self._read_session_locked(session_id)
             if sess is not None:
-                if claude_sid:
+                if claude_sid and not claude_sid.startswith("-") and _SAFE_CLI_UUID_RE.fullmatch(claude_sid):
                     sess["claudeSessionId"] = claude_sid
                 if session_established:
                     sess["started"] = True
@@ -2201,7 +2311,11 @@ class ClaudeCodeEngine:
                 if cost_usd > 0:
                     sess["totalCostUsd"] = round(float(sess.get("totalCostUsd") or 0.0) + cost_usd, 6)
                 sess["updatedAt"] = now_iso
-                self._write_session_locked(sess)
+                try:
+                    self._write_session_locked(sess)
+                except Exception as wexc:
+                    if not error:
+                        error = f"保存對話狀態失敗：{redact_secrets(str(wexc))}"
 
             q = self._queues.get(session_id)
             if not interrupted and q and sess is not None:

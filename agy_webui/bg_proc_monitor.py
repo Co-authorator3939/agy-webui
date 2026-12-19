@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import build_safe_child_env
+
 _CACHE_TTL_SEC = 2.0
 _cache_ts: float = 0.0
 _cache_data: dict[str, Any] | None = None
@@ -320,6 +322,7 @@ def _run_ps_json(script: str, timeout: float = 6.0) -> list[dict[str, Any]]:
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
         creationflags=flags,
     )
     raw = (cp.stdout or "").strip()
@@ -394,6 +397,7 @@ def _classify_process(
     excluded_pids: set[int],
     acp_pids: set[int],
     workspace_hint: str,
+    data_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     pid = int(p.get("pid") or 0)
     if pid <= 4 or pid in excluded_pids:
@@ -422,7 +426,7 @@ def _classify_process(
     ws_l = workspace_hint.lower().replace("/", "\\") if workspace_hint else ""
     is_in_ws = bool(ws_l and ws_l in cmd_norm)
     is_from_acp = _is_descendant_of(by_pid, pid, acp_pids)
-    server_hints, exclude_substrs = _get_runtime_proc_lists()
+    server_hints, exclude_substrs = _get_runtime_proc_lists(data_dir)
     if any(ex in cmd_norm for ex in exclude_substrs):
         return None
     has_server_hint = any(h in cmd_l for h in server_hints)
@@ -527,6 +531,7 @@ def list_bg_processes(
             excluded_pids=excluded_pids,
             acp_pids=acp_pids,
             workspace_hint=workspace_hint,
+            data_dir=data_dir,
         )
         if item is not None:
             origin = _match_origin(item, origins)
@@ -587,6 +592,7 @@ def kill_bg_process(
         encoding="utf-8",
         errors="replace",
         timeout=8.0,
+        env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
         creationflags=flags,
     )
     _cache_ts = 0.0

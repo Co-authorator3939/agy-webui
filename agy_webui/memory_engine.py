@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from paths_config import ANTIGRAVITY_ROOT, BRAIN_DIR as BRAIN_ROOT
+from security_utils import build_safe_child_env
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 FILE_REF_RE = re.compile(
@@ -1021,9 +1022,21 @@ class MemoryEngine:
 
     def verify_workspace_reality(self, workspace_root: Path | str | None = None, persist: bool = True) -> dict[str, Any]:
         """0-Token verification of source-file references in active memory stars against actual workspace files."""
-        root = Path(workspace_root).resolve() if workspace_root else self.workspace_root
+        base_ws = self.workspace_root.resolve()
+        root = base_ws
+        if workspace_root:
+            try:
+                cand = Path(workspace_root).resolve()
+                if cand.is_dir() and (cand == base_ws or cand.is_relative_to(base_ws)):
+                    root = cand
+                else:
+                    raise PermissionError("拒絕驗證工作區外的目錄")
+            except PermissionError:
+                raise
+            except Exception:
+                root = base_ws
         if not root.is_dir():
-            root = self.workspace_root
+            root = base_ws
         rel_set, base_set, sample = self._scan_workspace_files(root)
         checked_at = time.strftime("%Y-%m-%dT%H:%M:%S")
         stale_nodes: list[dict[str, Any]] = []
@@ -1357,6 +1370,7 @@ class MemoryEngine:
                         encoding="utf-8",
                         errors="replace",
                         timeout=135,
+                        env=build_safe_child_env(),
                         **_popen_kwargs(),
                     )
                 out = (proc.stdout or "").strip()

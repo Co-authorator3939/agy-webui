@@ -19,6 +19,7 @@ Design principles (Zero-Strata First & Pure Acoustic Ears):
 from __future__ import annotations
 
 import array
+import hashlib
 import json
 import os
 import re
@@ -26,10 +27,21 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from security_utils import (
+    CrossOriginAuthStripRedirectHandler,
+    build_safe_child_env,
+    is_ffmpeg_playlist_smuggling,
+    validate_public_http_url,
+)
+
+_MAX_ASR_PCM_BYTES = 256 * 1024 * 1024  # 256 MB PCM memory cap (~66 min @ 16kHz f32)
+_MAX_MODEL_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB download cap
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_MODELS_DIR = HERE / "data" / "asr_models"
@@ -225,13 +237,40 @@ def get_asr_status(models_dir: Path | str | None = None) -> dict[str, Any]:
     }
 
 
-def _download_file(url: str, dest: Path, timeout: float = 60.0) -> None:
+def _download_file(url: str, dest: Path, timeout: float = 60.0, expected_sha256: str = "") -> None:
+    ok_u, reason_u = validate_public_http_url(url, resolve_dns=True, allow_http=False)
+    if not ok_u:
+        raise RuntimeError(f"模型下載 URL 被安全規則攔截：{reason_u}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "agy-media-prep/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp, part.open("wb") as fp:
-        shutil.copyfileobj(resp, fp, length=1024 * 512)
-    os.replace(part, dest)
+    opener = urllib.request.build_opener(
+        CrossOriginAuthStripRedirectHandler(validator=lambda u: validate_public_http_url(u, resolve_dns=True, allow_http=False))
+    )
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp, part.open("wb") as fp:
+            while True:
+                chunk = resp.read(512 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_MODEL_DOWNLOAD_BYTES:
+                    raise RuntimeError("模型檔案超過 2 GB 安全上限")
+                hasher.update(chunk)
+                fp.write(chunk)
+        if expected_sha256:
+            got = hasher.hexdigest().lower()
+            if got != expected_sha256.strip().lower():
+                raise RuntimeError(f"模型 SHA-256 校驗失敗（expected={expected_sha256[:12]} got={got[:12]}）")
+        os.replace(part, dest)
+    except Exception:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 _MAX_TAR_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB safety cap
@@ -558,11 +597,15 @@ def compact_subtitle_file(
 
 def _decode_audio_to_f32_pcm(ffmpeg_exe: str, media_path: Path, sample_rate: int = 16000) -> array.array:
     """Decode any audio/video to 16kHz mono float32 samples using ffmpeg pipe (zero soundfile/numpy)."""
+    if is_ffmpeg_playlist_smuggling(media_path):
+        raise RuntimeError("安全攔截：偵測到偽裝媒體播放清單標頭 (#EXTM3U / ffconcat)")
     cmd = [
         ffmpeg_exe,
         "-hide_banner",
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-i",
         str(media_path),
         "-vn",
@@ -576,18 +619,52 @@ def _decode_audio_to_f32_pcm(ffmpeg_exe: str, media_path: Path, sample_rate: int
         "pcm_f32le",
         "pipe:1",
     ]
-    popen_kw: dict[str, Any] = {"creationflags": _no_window_flags()} if os.name == "nt" else {}
-    proc = subprocess.run(
+    popen_kw: dict[str, Any] = {
+        "env": build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = _no_window_flags()
+    proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=600,
         **popen_kw,
     )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
+    chunks: list[bytes] = []
+    total_bytes = 0
+    err_chunks: list[bytes] = []
+    def _read_err() -> None:
+        if proc.stderr is not None:
+            try:
+                err_chunks.append(proc.stderr.read(65536))
+            except Exception:
+                pass
+    err_t = threading.Thread(target=_read_err, daemon=True)
+    err_t.start()
+    try:
+        if proc.stdout is not None:
+            while True:
+                data = proc.stdout.read(262144)
+                if not data:
+                    break
+                total_bytes += len(data)
+                if total_bytes > _MAX_ASR_PCM_BYTES:
+                    proc.kill()
+                    raise RuntimeError("音訊解碼輸出超過 256 MB 記憶體上限，已中止")
+                chunks.append(data)
+        rc = proc.wait(timeout=600)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise
+    finally:
+        err_t.join(timeout=1.5)
+    if rc != 0:
+        err = b"".join(err_chunks).decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"ffmpeg PCM decode failed: {err}")
-    buf = proc.stdout
+    buf = b"".join(chunks)
     usable = len(buf) - (len(buf) % 4)
     samples = array.array("f")
     samples.frombytes(buf[:usable])

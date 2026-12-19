@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from security_utils import build_safe_child_env, is_ffmpeg_playlist_smuggling
+
 
 OCR_TOKEN_BUDGET = 450
 OCR_DHASH_THRESH = 12
@@ -322,11 +324,22 @@ def extract_video_ocr(
     frames_total = 0
     frames_kept = 0
 
+    if is_ffmpeg_playlist_smuggling(src):
+        return {
+            "ok": False,
+            "mode": mode_clean,
+            "label": label,
+            "error": "安全攔截：偵測到偽裝媒體播放清單標頭 (#EXTM3U / ffconcat)",
+            "elapsedSec": round(time.monotonic() - t0, 1),
+        }
+
     with tempfile.TemporaryDirectory(prefix="agy_ocr_") as tmp:
         tmp_dir = Path(tmp)
         cmd = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-protocol_whitelist", "file,pipe",
             "-i", str(src),
+            "-frames:v", "360",
             "-vf", f"fps={fps:.5f},scale='min(854,iw)':-2:flags=bilinear",
             "-q:v", "4",
             str(tmp_dir / "f_%04d.jpg"),
@@ -336,6 +349,7 @@ def extract_video_ocr(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=150,
+            env=build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False),
             **_popen_kwargs(),
         )
         if res_ff.returncode != 0:

@@ -464,10 +464,13 @@ def _inspect_claude_session(session_id: str, claude_code: Any, cwd: str = "") ->
     candidates.append(Path.home() / ".claude" / "CLAUDE.md")
     for p in candidates:
         try:
-            if p.is_file():
-                claude_md_content = _redact_secrets(p.read_text(encoding="utf-8", errors="replace"))
-                claude_md_path = str(p)
-                break
+            if p.is_symlink() or not p.is_file():
+                continue
+            with p.open("r", encoding="utf-8", errors="replace") as fh:
+                raw_md = fh.read(65_536)
+            claude_md_content = _redact_secrets(raw_md)
+            claude_md_path = str(p)
+            break
         except OSError:
             continue
 

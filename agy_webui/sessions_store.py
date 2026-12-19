@@ -61,8 +61,10 @@ def _workspace_label(ws_path: str) -> str:
 
 def _peek_first_user_title(session_id: str) -> str:
     """Fast head-scan of transcript.jsonl for a readable fallback title."""
+    if not SAFE_SESSION_RE.match(session_id or ""):
+        return ""
     tpath = BRAIN_ROOT / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if not tpath.is_file():
+    if tpath.is_symlink() or not tpath.is_file():
         return ""
     try:
         with tpath.open("r", encoding="utf-8", errors="replace") as f:
@@ -601,17 +603,21 @@ class SessionsStore:
             raise ValueError("Invalid sessionId")
         purged_paths: list[str] = []
         if purge_disk:
-            brain_target = (BRAIN_ROOT / session_id).resolve()
-            if BRAIN_ROOT.resolve() in brain_target.parents and brain_target.is_dir():
-                shutil.rmtree(brain_target, ignore_errors=True)
-                purged_paths.append(str(brain_target))
-            conv_pb = (CONVERSATIONS_ROOT / f"{session_id}.pb").resolve()
-            if CONVERSATIONS_ROOT.resolve() in conv_pb.parents and conv_pb.is_file():
-                try:
-                    conv_pb.unlink()
-                    purged_paths.append(str(conv_pb))
-                except OSError:
-                    pass
+            brain_raw = BRAIN_ROOT / session_id
+            if not brain_raw.is_symlink():
+                brain_target = brain_raw.resolve()
+                if BRAIN_ROOT.resolve() in brain_target.parents and brain_target.is_dir():
+                    shutil.rmtree(brain_target, ignore_errors=True)
+                    purged_paths.append(str(brain_target))
+            conv_raw = CONVERSATIONS_ROOT / f"{session_id}.pb"
+            if not conv_raw.is_symlink():
+                conv_pb = conv_raw.resolve()
+                if CONVERSATIONS_ROOT.resolve() in conv_pb.parents and conv_pb.is_file():
+                    try:
+                        conv_pb.unlink()
+                        purged_paths.append(str(conv_pb))
+                    except OSError:
+                        pass
         with self._lock:
             if session_id not in self._meta["deleted"]:
                 self._meta["deleted"].append(session_id)

@@ -3197,7 +3197,7 @@ class AnalyticsEngine:
                         last_ts = ts
 
                 if stype == "USER_INPUT":
-                    txt = _extract_user_text(str(obj.get("content") or ""))
+                    txt = _redact_secrets(_extract_user_text(str(obj.get("content") or "")))
                     if not task_prompt and txt:
                         task_prompt = txt
                     timeline.append({"kind": "prompt", "at": at_str, "text": txt[:2500]})
@@ -3232,8 +3232,8 @@ class AnalyticsEngine:
                             "inTokens": in_t,
                             "cacheTokens": c_t,
                             "outTokens": o_t,
-                            "thought": thought[:1500],
-                            "text": reply[:4000],
+                            "thought": _redact_secrets(thought)[:1500],
+                            "text": _redact_secrets(reply)[:4000],
                             "toolCalls": tcalls,
                         }
                     )

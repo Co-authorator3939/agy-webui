@@ -330,7 +330,14 @@
         `<div class="fd-html-bar"><span>${tip}</span><button type="button" class="fd-html-src-btn">💻 切回原始碼</button></div>` +
         `<iframe id="fileDrawerHtmlFrame" class="fd-html-iframe" sandbox="${sandboxVal}" referrerpolicy="no-referrer"></iframe>`;
       const frame = $id("fileDrawerHtmlFrame");
-      if (frame) frame.srcdoc = data.content || "";
+      if (frame) {
+        const innerCsp =
+          '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\';">';
+        const rawHtml = String(data.content || "");
+        frame.srcdoc = /<head(?:\s[^>]*)?>/i.test(rawHtml)
+          ? rawHtml.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${innerCsp}`)
+          : innerCsp + rawHtml;
+      }
       body.querySelector(".fd-html-src-btn")?.addEventListener("click", () => {
         currentMode = "code";
         renderModeDropdown(currentFile);

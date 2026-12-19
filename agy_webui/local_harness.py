@@ -33,6 +33,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from security_utils import isolated_cdp_session
+
 # ---------------------------------------------------------------------------
 # 1. Unified Local Model Profile (heterogeneous local model compatibility)
 # ---------------------------------------------------------------------------
@@ -925,8 +927,7 @@ def cdp_verify_canvas_html(
         from paths_config import get_cdp_url
         resolved_cdp = (cdp_url or "").strip() or get_cdp_url()
         bc = BrowserClient(resolved_cdp)
-        with bc.temp_tab("about:blank", activate=False, new_window=False) as tab:
-            sess = bc.get_session(tab)
+        with isolated_cdp_session(bc, block_network=True) as sess:
             sess.call("Page.enable", {})
             sess.call("Runtime.enable", {})
             sess.call(

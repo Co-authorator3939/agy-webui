@@ -14,6 +14,19 @@ from pathlib import Path
 from typing import Any
 
 from paths_config import BRAIN_DIR as BRAIN_ROOT, DATA_DIR, LOG_DIR as LOG_ROOT
+from security_utils import build_safe_child_env, redact_secrets
+
+
+def _redact_obj(val: Any, _depth: int = 0) -> Any:
+    if _depth > 6:
+        return val
+    if isinstance(val, str):
+        return redact_secrets(val)
+    if isinstance(val, dict):
+        return {k: _redact_obj(v, _depth + 1) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_redact_obj(v, _depth + 1) for v in val]
+    return val
 QUOTA_SNAPSHOTS_PATH = DATA_DIR / "quota_snapshots.jsonl"
 THOUGHT_TIMINGS_PATH = DATA_DIR / "thought_timings.json"
 SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
@@ -475,6 +488,7 @@ class Telemetry:
                 encoding="utf-8",
                 errors="replace",
                 timeout=15,
+                env=build_safe_child_env(),
                 **kwargs,
             )
             raw_out = (proc.stdout or "").strip()
@@ -958,7 +972,7 @@ class Telemetry:
                             last_event_end_ms = ts_ms
                         raw_c = obj.get("content") or ""
                         m = USER_REQ_RE.search(raw_c)
-                        text = m.group(1).strip() if m else raw_c.split("<ADDITIONAL_METADATA>")[0].strip()
+                        text = redact_secrets(m.group(1).strip() if m else raw_c.split("<ADDITIONAL_METADATA>")[0].strip())
                         imgs = []
                         for med in obj.get("media") or []:
                             uri = med.get("uri") or ""
@@ -1015,7 +1029,7 @@ class Telemetry:
                             if ts:
                                 cur_ai["createdAt"] = ts
                         if obj.get("thinking"):
-                            th_s = str(obj["thinking"])
+                            th_s = redact_secrets(str(obj["thinking"]))
                             th_seg: dict[str, Any] = {"kind": "thought", "text": th_s}
                             saved_dur = thought_timings.get(_thought_fingerprint(th_s))
                             if isinstance(saved_dur, int) and saved_dur >= 100:
@@ -1037,7 +1051,7 @@ class Telemetry:
                             pending_thought_start_ms = 0.0
                             pending_thought_measured = False
                         if obj.get("content"):
-                            c_s = str(obj["content"])
+                            c_s = redact_secrets(str(obj["content"]))
                             cur_ai["text"] = (cur_ai["text"] + "\n\n" + c_s).strip() if cur_ai["text"] else c_s
                             cur_ai["segments"].append({"kind": "text", "text": c_s})
                         for tc_idx, tc in enumerate(obj.get("tool_calls") or []):
@@ -1068,7 +1082,7 @@ class Telemetry:
                                 "toolCallId": str(tc.get("id") or f"h_{idx}_{tc_idx}"),
                                 "title": tc_name,
                                 "status": "completed",
-                                "rawInput": tc_args,
+                                "rawInput": _redact_obj(tc_args),
                             }
                             cur_ai["tools"].append(tc_obj)
                             cur_ai["segments"].append({"kind": "tool", "tool": tc_obj})

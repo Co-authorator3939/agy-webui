@@ -21,6 +21,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
+from security_utils import atomic_write_text, build_safe_child_env, is_private_or_local_host
+
 MAX_SCHEDULED_JOBS = 30
 _XXE_FORBIDDEN_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 SAFE_REPORT_RE = re.compile(r"^[A-Za-z0-9_.-]{3,120}\.md$")
@@ -140,22 +142,8 @@ def _popen_kwargs() -> dict[str, Any]:
 
 
 def _is_private_ip_host(hostname: str) -> bool:
-    host = (hostname or "").strip().lower().rstrip(".")
-    if not host or host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".local"):
-        return True
-    try:
-        ip_obj = ipaddress.ip_address(host)
-        return bool(ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast)
-    except ValueError:
-        pass
-    try:
-        for info in socket.getaddrinfo(host, None):
-            ip_obj = ipaddress.ip_address(info[4][0].split("%")[0])
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-                return True
-    except socket.gaierror:
-        return True
-    return False
+    blocked, _ = is_private_or_local_host(hostname, resolve_dns=True)
+    return blocked
 
 
 def _validate_github_atom_url(url: str) -> str:
@@ -559,9 +547,7 @@ class TaskScheduler:
         return self._default_tasks()
 
     def _save_tasks_locked(self) -> None:
-        tmp = self.config_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._tasks, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.config_path)
+        atomic_write_text(self.config_path, json.dumps(self._tasks, ensure_ascii=False, indent=2))
 
     def start(self) -> None:
         self._stop_ev.clear()
@@ -670,10 +656,13 @@ class TaskScheduler:
         return {"ok": True, "file": clean, "content": fpath.read_text(encoding="utf-8", errors="replace")}
 
     def run_task_now(self, task_id: str, trigger: str = "manual") -> dict[str, Any]:
+        modules = self._cron_modules()
         with self._lock:
             task = next((dict(t) for t in self._tasks if t["id"] == task_id), None)
             if task is None:
                 raise ValueError("找不到該排程任務")
+            if not self._is_task_allowed_by_modules(task, modules):
+                raise PermissionError("對應的排程或功能模組已在 profile.json 中停用，拒絕執行")
             if task_id in self._running_ids:
                 return {"ok": True, "alreadyRunning": True, "taskId": task_id}
             self._running_ids.add(task_id)
@@ -682,10 +671,13 @@ class TaskScheduler:
         return {"ok": True, "started": True, "taskId": task_id}
 
     def run_task_sync(self, task_id: str, trigger: str = "cli") -> dict[str, Any]:
+        modules = self._cron_modules()
         with self._lock:
             task = next((dict(t) for t in self._tasks if t["id"] == task_id), None)
             if task is None:
                 raise ValueError(f"Unknown task_id: {task_id}")
+            if not self._is_task_allowed_by_modules(task, modules):
+                raise PermissionError("對應的排程或功能模組已在 profile.json 中停用，拒絕執行")
             self._running_ids.add(task_id)
         return self._execute_task(task, trigger)
 
@@ -803,6 +795,7 @@ class TaskScheduler:
                         encoding="utf-8",
                         errors="replace",
                         timeout=125,
+                        env=build_safe_child_env(),
                         **_popen_kwargs(),
                     )
                 out = (proc.stdout or "").strip()
@@ -879,9 +872,8 @@ class TaskScheduler:
             return
         watch_path = self.data_dir / "repo_watches.json"
         try:
-            tmp = watch_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(watches_raw, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(watch_path)
+            with self._lock:
+                atomic_write_text(watch_path, json.dumps(watches_raw, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
@@ -907,6 +899,7 @@ class TaskScheduler:
                 encoding="utf-8",
                 errors="replace",
                 timeout=15,
+                env=build_safe_child_env(),
                 **_popen_kwargs(),
             )
             raw_out = (proc.stdout or "").strip()
@@ -1071,9 +1064,8 @@ class TaskScheduler:
             return
         snap_path = self.data_dir / "agy_env_snapshot.json"
         try:
-            tmp = snap_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(snap_path)
+            with self._lock:
+                atomic_write_text(snap_path, json.dumps(snap, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
@@ -1156,9 +1148,8 @@ class TaskScheduler:
             if tkey:
                 existing_titles.add(tkey)
         try:
-            tmp = hist_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(merged[-240:], ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(hist_path)
+            with self._lock:
+                atomic_write_text(hist_path, json.dumps(merged[-240:], ensure_ascii=False, indent=2))
         except Exception:
             pass
 

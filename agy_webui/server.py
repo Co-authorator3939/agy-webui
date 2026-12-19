@@ -79,10 +79,37 @@ FORBIDDEN_PREVIEW_PATTERNS = (
 )
 
 
+MAX_SSE_SUBSCRIBERS = 32
+MAX_HTTP_CONCURRENCY = 64
+MAX_RAW_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_BLOBS_DISK_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB safety cap for _blobs/
+MAX_ARCHIVE_INSPECT_MEMBERS = 2000
+
+
 class QuietThreadingHTTPServer(ThreadingHTTPServer):
-    """Suppress noisy Windows socket disconnect tracebacks (WinError 10053/10054)."""
+    """Suppress noisy Windows socket disconnect tracebacks (WinError 10053/10054) and cap thread concurrency."""
 
     daemon_threads = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._conn_sem = threading.BoundedSemaphore(MAX_HTTP_CONCURRENCY)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._conn_sem.acquire(timeout=2.0):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         _, exc, _ = sys.exc_info()
@@ -136,7 +163,9 @@ class AcpBridge:
         self.auth_proc: subprocess.Popen[str] | None = None
         self.auth_cancel_requested = False
         self.logged_out = False
-        self.data_dir = HERE / "data"
+        _env_dd = os.environ.get("AGY_DATA_DIR", "").strip()
+        self.data_dir = Path(_env_dd).expanduser().resolve() if _env_dd else (HERE / "data")
+        self._upload_lock = threading.RLock()
         self.telemetry = Telemetry(self._find_agy)
         self.cache_ttl = CacheTtlTracker(self.data_dir)
         self.sessions_store = SessionsStore(self.data_dir)
@@ -252,6 +281,7 @@ class AcpBridge:
         inject_memory: bool = False,
         is_user_turn: bool = True,
         allow_global_requeue: bool = True,
+        turn_token: str = "",
     ) -> dict[str, Any]:
         if is_local_session_id(session_id):
             return self.local_llm.submit_prompt(
@@ -259,6 +289,8 @@ class AcpBridge:
                 blocks,
                 inject_memory=inject_memory,
                 cwd=self.default_cwd,
+                turn_token=turn_token,
+                force_agent_mode="chat_only",
             )
         return self.submit_prompt(
             session_id,
@@ -267,6 +299,7 @@ class AcpBridge:
             inject_memory=inject_memory,
             is_user_turn=is_user_turn,
             allow_global_requeue=allow_global_requeue,
+            turn_token=turn_token,
         )
 
     def _list_bindable_sessions(self) -> list[dict[str, Any]]:
@@ -867,6 +900,7 @@ class AcpBridge:
                         inject_memory=bool(item.get("injectMemory", False)),
                         is_user_turn=bool(item.get("isUserTurn", True)),
                         allow_global_requeue=True,
+                        turn_token=str(item.get("turnToken") or ""),
                     )
                     if out.get("status") == "dispatched":
                         self._broadcast(
@@ -1259,7 +1293,10 @@ class AcpBridge:
     ) -> tuple[AcpWorker | None, bool]:
         """Find bound worker, reuse idle worker, or spawn a fresh worker up to maxConcurrentWorkers."""
         with self.pool_lock:
-            self.workers = [w for w in self.workers if w.is_alive() or w is self.primary_worker]
+            self.workers = [
+                w for w in self.workers
+                if w.is_alive() or getattr(w, "starting", False) or w is self.primary_worker
+            ]
             if session_id:
                 for w in self.workers:
                     if w.is_alive() and w.session_id == session_id:
@@ -1275,11 +1312,12 @@ class AcpBridge:
                     chosen.touch()
                     return chosen, False
 
-            alive_cnt = sum(1 for w in self.workers if w.is_alive())
+            alive_cnt = sum(1 for w in self.workers if w.is_alive() or getattr(w, "starting", False))
             if not allow_spawn or alive_cnt >= self.get_max_workers():
                 return None, False
 
             new_worker = AcpWorker(next(self.worker_counter), self)
+            new_worker.starting = True
             self.workers.append(new_worker)
 
         try:
@@ -1957,13 +1995,31 @@ class AcpBridge:
 
         return {"ok": True, "configOptions": updated_opts, "message": done_msg}
 
+    def validate_workspace_cwd(self, raw_cwd: str) -> str:
+        """Ensure an API-supplied `cwd` stays strictly within `self.default_cwd`."""
+        base_ws = Path(self.default_cwd).resolve()
+        s = str(raw_cwd or "").strip()
+        if not s:
+            return str(base_ws)
+        if "\x00" in s or s.startswith(("\\\\", "//", "\\\\?\\", "\\\\.\\")):
+            raise PermissionError("無效或不允許的工作目錄路徑")
+        cand = Path(s).resolve()
+        if cand != base_ws and base_ws not in cand.parents:
+            raise PermissionError("拒絕存取目前工作區以外的目錄")
+        if not cand.is_dir():
+            raise ValueError("指定的工作目錄不存在")
+        return str(cand)
+
     def resolve_safe_preview_path(self, raw_path: str) -> tuple[Path, int | None, int | None]:
         """Validate a local file path for read-only in-app preview (workspace + brain artifacts only)."""
         s = (raw_path or "").strip()
+        is_file_uri = False
         if s.lower().startswith("file:///"):
             s = s[8:]
+            is_file_uri = True
         elif s.lower().startswith("file://"):
             s = s[7:]
+            is_file_uri = True
         start_line: int | None = None
         end_line: int | None = None
         lm = LINE_RANGE_RE.search(s)
@@ -1973,13 +2029,26 @@ class AcpBridge:
             s = s[: lm.start()]
         if "#" in s:
             s = s.split("#", 1)[0]
-        from urllib.parse import unquote
-        s = unquote(s)
+        if is_file_uri:
+            from urllib.parse import unquote
+            s = unquote(s)
         if os.name == "nt" and len(s) >= 3 and s[0] == "/" and s[2] == ":":
             s = s[1:]
         if not s:
             raise ValueError("Empty path")
+        if "\x00" in s or s.startswith(("\\\\", "//", "\\\\?\\", "\\\\.\\")):
+            raise PermissionError("拒絕預覽 UNC 網路路徑或非法路徑")
         target = Path(s).resolve()
+        if any(p.lower() == ".git" for p in target.parts):
+            raise PermissionError("拒絕預覽 .git 內部儲存庫檔案")
+        data_root = self.data_dir.resolve()
+        if target == data_root or data_root in target.parents:
+            safe_data_subdirs = (
+                (data_root / "uploads").resolve(),
+                (data_root / "pinned").resolve(),
+            )
+            if not any(target == sub or sub in target.parents for sub in safe_data_subdirs):
+                raise PermissionError("拒絕預覽內部資料與對話紀錄檔案")
         low_str = str(target).lower()
         low_name = target.name.lower()
         for bad in FORBIDDEN_PREVIEW_PATTERNS:
@@ -1988,7 +2057,7 @@ class AcpBridge:
         allowed_roots = [
             Path(self.default_cwd).resolve(),
             BRAIN_ROOT.resolve(),
-            (HERE / "data" / "uploads").resolve(),
+            (self.data_dir / "uploads").resolve(),
         ]
         if not any(target == root or root in target.parents for root in allowed_roots):
             raise PermissionError("僅允許預覽目前工作區與 AGY Artifacts 目錄內的檔案")
@@ -1996,7 +2065,7 @@ class AcpBridge:
             raise FileNotFoundError("找不到指定檔案")
         return target, start_line, end_line
 
-    def _sanitize_upload_dest(self, session_id: str, filename: str) -> tuple[str, Path]:
+    def _sanitize_upload_dest(self, session_id: str, filename: str, *, create_dir: bool = False) -> tuple[str, Path]:
         safe_sid = re.sub(r"[^a-zA-Z0-9_-]", "", str(session_id or ""))[:64] or "shared"
         raw_name = Path(str(filename or "attachment.bin")).name
         safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(". ")
@@ -2006,8 +2075,9 @@ class AcpBridge:
             stem = Path(safe_name).stem[:90]
             suf = Path(safe_name).suffix[:24]
             safe_name = f"{stem}{suf}"
-        up_dir = (HERE / "data" / "uploads" / safe_sid).resolve()
-        up_dir.mkdir(parents=True, exist_ok=True)
+        up_dir = (self.data_dir / "uploads" / safe_sid).resolve()
+        if create_dir:
+            up_dir.mkdir(parents=True, exist_ok=True)
         stamp = int(time.time() * 1000)
         dest = (up_dir / f"{stamp}_{safe_name}").resolve()
         if up_dir not in dest.parents:
@@ -2036,7 +2106,7 @@ class AcpBridge:
         return info
 
     def _resolve_blob_dest(self, safe_name: str, digest16: str) -> Path:
-        blobs_dir = (HERE / "data" / "uploads" / "_blobs").resolve()
+        blobs_dir = (self.data_dir / "uploads" / "_blobs").resolve()
         blobs_dir.mkdir(parents=True, exist_ok=True)
         raw_suf = Path(safe_name).suffix.lower()
         safe_suf = re.sub(r"[^a-z0-9.]", "", raw_suf)[:16]
@@ -2047,6 +2117,45 @@ class AcpBridge:
             raise PermissionError("Invalid blob destination")
         return dest
 
+    def _check_blobs_quota_locked(self, incoming_bytes: int) -> None:
+        blobs_dir = (self.data_dir / "uploads" / "_blobs").resolve()
+        if not blobs_dir.is_dir():
+            return
+        total = 0
+        try:
+            for fp in blobs_dir.iterdir():
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                with contextlib.suppress(OSError):
+                    total += fp.stat().st_size
+        except OSError:
+            return
+        if total + incoming_bytes > MAX_BLOBS_DISK_BYTES:
+            raise ValueError(f"上傳暫存庫容量已達 {MAX_BLOBS_DISK_BYTES // (1024 * 1024 * 1024)} GB 上限，請先清理舊附件後再試")
+
+    @staticmethod
+    def _commit_blob_tmp_locked(tmp_path: Path, dest: Path, expected_size: int) -> bool:
+        """Atomically move `tmp_path` into `dest` with Windows PermissionError dedup retry. Returns `dedup`."""
+        if dest.is_file() and dest.stat().st_size == expected_size:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            return True
+        last_exc: OSError | None = None
+        for attempt in range(6):
+            try:
+                tmp_path.replace(dest)
+                return False
+            except PermissionError as exc:
+                if dest.is_file() and dest.stat().st_size == expected_size:
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+                    return True
+                last_exc = exc
+                time.sleep(0.025 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
+        return False
+
     def save_uploaded_file(
         self,
         session_id: str,
@@ -2054,23 +2163,28 @@ class AcpBridge:
         data_b64: str,
         mime_type: str = "",
     ) -> dict[str, Any]:
-        raw = base64.b64decode(data_b64 or "", validate=False)
         max_bytes = 20 * 1024 * 1024
+        b64_str = str(data_b64 or "")
+        if len(b64_str) > (max_bytes * 4 // 3 + 128):
+            raise ValueError("JSON 上傳超過 20MB 上限（請改走串流上傳）")
+        raw = base64.b64decode(b64_str, validate=False)
         if len(raw) > max_bytes:
-            raise ValueError(f"JSON 上傳超過 20MB 上限（請改走串流上傳）")
-        safe_name, _ = self._sanitize_upload_dest(session_id, filename)
+            raise ValueError("JSON 上傳超過 20MB 上限（請改走串流上傳）")
+        safe_name, _ = self._sanitize_upload_dest(session_id, filename, create_dir=False)
         digest16 = hashlib.sha256(raw).hexdigest()[:16]
-        dest = self._resolve_blob_dest(safe_name, digest16)
-        dedup = dest.is_file() and dest.stat().st_size == len(raw)
-        if not dedup:
-            tmp_p = dest.with_suffix(dest.suffix + f".tmp_{int(time.time() * 1000)}_{secrets.token_hex(3)}")
-            try:
-                tmp_p.write_bytes(raw)
-                tmp_p.replace(dest)
-            finally:
-                with contextlib.suppress(Exception):
-                    if tmp_p.exists():
-                        tmp_p.unlink()
+        with self._upload_lock:
+            dest = self._resolve_blob_dest(safe_name, digest16)
+            dedup = dest.is_file() and dest.stat().st_size == len(raw)
+            if not dedup:
+                self._check_blobs_quota_locked(len(raw))
+                tmp_p = dest.with_suffix(dest.suffix + f".tmp_{int(time.time() * 1000)}_{secrets.token_hex(3)}")
+                try:
+                    tmp_p.write_bytes(raw)
+                    dedup = self._commit_blob_tmp_locked(tmp_p, dest, len(raw))
+                finally:
+                    with contextlib.suppress(Exception):
+                        if tmp_p.exists():
+                            tmp_p.unlink()
         probe = self.probe_uploaded_file(dest, mime_type)
         return {
             "ok": True,
@@ -2090,13 +2204,15 @@ class AcpBridge:
         rfile: Any,
         content_length: int,
         mime_type: str = "",
-        max_bytes: int = 500 * 1024 * 1024,
+        max_bytes: int = MAX_RAW_UPLOAD_BYTES,
     ) -> dict[str, Any]:
         if content_length < 0 or content_length > max_bytes:
             raise ValueError(f"檔案大小超過 {max_bytes // (1024 * 1024)} MB 上限")
-        safe_name, _ = self._sanitize_upload_dest(session_id, filename)
-        blobs_dir = (HERE / "data" / "uploads" / "_blobs").resolve()
+        safe_name, _ = self._sanitize_upload_dest(session_id, filename, create_dir=False)
+        blobs_dir = (self.data_dir / "uploads" / "_blobs").resolve()
         blobs_dir.mkdir(parents=True, exist_ok=True)
+        with self._upload_lock:
+            self._check_blobs_quota_locked(content_length)
         tmp_dest = (blobs_dir / f".upload_{int(time.time() * 1000)}_{secrets.token_hex(4)}.part").resolve()
         written = 0
         remaining = content_length
@@ -2114,13 +2230,9 @@ class AcpBridge:
                     f.write(chunk)
                     remaining -= len(chunk)
             digest16 = hasher.hexdigest()[:16]
-            dest = self._resolve_blob_dest(safe_name, digest16)
-            dedup = dest.is_file() and dest.stat().st_size == written
-            if dedup:
-                with contextlib.suppress(Exception):
-                    tmp_dest.unlink(missing_ok=True)
-            else:
-                tmp_dest.replace(dest)
+            with self._upload_lock:
+                dest = self._resolve_blob_dest(safe_name, digest16)
+                dedup = self._commit_blob_tmp_locked(tmp_dest, dest, written)
         except Exception:
             with contextlib.suppress(Exception):
                 tmp_dest.unlink(missing_ok=True)
@@ -2236,6 +2348,8 @@ class AcpBridge:
     def subscribe(self) -> queue.Queue[str | None]:
         q: queue.Queue[str | None] = queue.Queue(maxsize=4000)
         with self.sub_lock:
+            if len(self.subscribers) >= MAX_SSE_SUBSCRIBERS:
+                raise RuntimeError(f"SSE 訂閱連線數已達上限 ({MAX_SSE_SUBSCRIBERS})")
             self.subscribers.append(q)
         return q
 
@@ -2473,6 +2587,7 @@ class AcpBridge:
         inject_memory: bool = False,
         is_user_turn: bool = True,
         allow_global_requeue: bool = True,
+        turn_token: str = "",
     ) -> dict[str, Any]:
         with self.auth_lock:
             if self.auth_switching:
@@ -2487,6 +2602,7 @@ class AcpBridge:
                 mode=mode,
                 inject_memory=inject_memory,
                 is_user_turn=is_user_turn,
+                turn_token=turn_token,
             )
 
         # 2. Enforce unified AGY concurrency cap across interactive rooms + background jobs
@@ -2511,6 +2627,7 @@ class AcpBridge:
                 "prompt": list(blocks),
                 "injectMemory": inject_memory,
                 "isUserTurn": is_user_turn,
+                "turnToken": str(turn_token or ""),
                 "preview": preview,
                 "imageCount": img_count,
             }
@@ -2552,6 +2669,7 @@ class AcpBridge:
             mode=mode,
             inject_memory=inject_memory,
             is_user_turn=is_user_turn,
+            turn_token=turn_token,
         )
 
     def cancel_active_turn(self, session_id: str | None) -> None:
@@ -2713,6 +2831,7 @@ class AcpBridge:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=_build_child_env(),
             **self._popen_kwargs(),
         )
         with self.auth_lock:
@@ -2953,11 +3072,31 @@ def _normalize_allowed_host(raw: str) -> str:
     return f"{host_part}:{port}" if port is not None else host_part
 
 
+def _is_loopback_host(host: str) -> bool:
+    h = str(host or "").strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _format_host_port(host: str, port: int) -> str:
+    h = str(host or "").strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    host_part = f"[{h}]" if ":" in h else h
+    return f"{host_part}:{port}"
+
+
 def _build_allowed_hosts(host: str, port: int, extra_hosts: Iterable[str] | None = None) -> set[str]:
-    hosts = {f"{host.lower()}:{port}"}
-    if host in ("127.0.0.1", "localhost", "::1"):
+    hosts = {_format_host_port(host, port)}
+    if _is_loopback_host(host):
         hosts.update({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
-    if port == 80:
+    if port in (80, 443):
         hosts.update({h.rsplit(":", 1)[0] for h in list(hosts)})
     for raw in extra_hosts or ():
         for part in str(raw or "").split(","):
@@ -2967,9 +3106,60 @@ def _build_allowed_hosts(host: str, port: int, extra_hosts: Iterable[str] | None
     return hosts
 
 
-def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_token: str | None = None):
+def _normalize_origin_header(origin: str) -> str:
+    raw = str(origin or "").strip().lower()
+    if not raw or "://" not in raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return ""
+    norm_host = _normalize_allowed_host(raw)
+    if not norm_host:
+        return ""
+    return f"{scheme}://{norm_host}"
+
+
+def _build_allowed_origins(host: str, port: int, extra_hosts: Iterable[str] | None = None) -> set[str]:
+    """Build strict scheme-aware allowed Origins (an `https://` allow-host never downgrades to `http://`)."""
+    base_hosts = _build_allowed_hosts(host, port, extra_hosts=None)
+    origins: set[str] = set()
+    for h in base_hosts:
+        origins.add(f"http://{h}")
+        origins.add(f"https://{h}")
+    for raw in extra_hosts or ():
+        for part in str(raw or "").split(","):
+            p = part.strip().lower()
+            if not p:
+                continue
+            norm = _normalize_allowed_host(p)
+            if not norm:
+                continue
+            if p.startswith("https://"):
+                origins.add(f"https://{norm}")
+            elif p.startswith("http://"):
+                origins.add(f"http://{norm}")
+            else:
+                origins.add(f"http://{norm}")
+                origins.add(f"https://{norm}")
+    return origins
+
+
+def make_handler(
+    bridge: AcpBridge,
+    allowed_hosts: set[str] | None = None,
+    csrf_token: str | None = None,
+    allowed_origins: set[str] | None = None,
+):
     from paths_config import DEFAULT_WEBUI_HOST, DEFAULT_WEBUI_PORT
-    valid_hosts = allowed_hosts or _build_allowed_hosts(DEFAULT_WEBUI_HOST, DEFAULT_WEBUI_PORT)
+    valid_hosts = {h.lower() for h in (allowed_hosts or _build_allowed_hosts(DEFAULT_WEBUI_HOST, DEFAULT_WEBUI_PORT))}
+    if allowed_origins is not None:
+        valid_origins = {o.lower() for o in allowed_origins}
+    else:
+        valid_origins = {f"http://{h}" for h in valid_hosts} | {f"https://{h}" for h in valid_hosts}
     token = csrf_token or secrets.token_urlsafe(24)
 
     _IMG_MIME = {
@@ -3094,7 +3284,16 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
     def _get_context_inspect(qs: dict[str, list[str]]) -> Any:
         sid = _qs(qs, "sessionId", bridge.current_session_id or "")
-        cwd = _qs(qs, "cwd", bridge.default_cwd or "")
+        raw_cwd = _qs(qs, "cwd", "").strip()
+        if raw_cwd:
+            try:
+                cwd = bridge.validate_workspace_cwd(raw_cwd)
+            except PermissionError as exc:
+                return {"ok": False, "error": str(exc)}, 403
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, 400
+        else:
+            cwd = bridge.default_cwd or ""
         return _safe_call(lambda: _ok_status(inspect_session_context(
             sid,
             cwd=cwd,
@@ -3391,6 +3590,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         threading.Thread(target=bridge.reddit_radar.run_scan, kwargs=kw, daemon=True).start()
         return {"ok": True, "started": True, "status": bridge.reddit_radar.get_status()}
 
+    _UNSAFE_UPLOAD_OPEN_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".xml"})
+
     def _post_file_action(b: dict[str, Any], *, open_system: bool) -> Any:
         def _run():
             target, _, _ = bridge.resolve_safe_preview_path(_bstr(b, "path").strip())
@@ -3399,6 +3600,9 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 if ext not in _SAFE_OPEN_SYSTEM_EXTS:
                     ext_lbl = ext or "(無副檔名)"
                     return {"ok": False, "error": f"基於安全考量，禁止直接從網頁開啟 {ext_lbl} 檔，請改用「在檔案總管開啟」"}, 403
+                blobs_root = (bridge.data_dir / "uploads" / "_blobs").resolve()
+                if (target == blobs_root or blobs_root in target.parents) and ext in _UNSAFE_UPLOAD_OPEN_EXTS:
+                    return {"ok": False, "error": f"基於 MotW 安全考量，禁止直接從網頁開啟上傳暫存的 {ext} 檔，請改用「在檔案總管開啟」"}, 403
             norm_os = os.path.normpath(str(target))
             if open_system:
                 if os.name == "nt":
@@ -3540,7 +3744,10 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
         "/api/memory/node": lambda b: bridge.memory.upsert_node(b),
         "/api/memory/node/delete": lambda b: bridge.memory.delete_node(_bstr(b, "id")),
         "/api/memory/node/status": lambda b: bridge.memory.set_node_status(_bstr(b, "id"), _bstr(b, "status", "active"), reason=_bstr(b, "reason")),
-        "/api/memory/verify": lambda b: bridge.memory.verify_workspace_reality(workspace_root=_bstr(b, "cwd").strip() or None, persist=True),
+        "/api/memory/verify": lambda b: bridge.memory.verify_workspace_reality(
+            workspace_root=(bridge.validate_workspace_cwd(_bstr(b, "cwd").strip()) if _bstr(b, "cwd").strip() else None),
+            persist=True,
+        ),
         "/api/memory/dream": lambda b: bridge.memory.start_dream(trigger="manual", only_if_new=False, model=b.get("model")),
         "/api/memory/model": lambda b: bridge.memory.set_dream_model(_bstr(b, "model", "gemini-4-neon")),
         "/api/memory/notes/save": lambda b: bridge.memory.save_note(b),
@@ -3653,6 +3860,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30
 
         def log_message(self, fmt: str, *args: Any) -> None:
             pass
@@ -3747,13 +3955,18 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
         def _check_origin_and_host(self) -> bool:
             host_hdr = (self.headers.get("Host") or "").strip().lower()
-            if host_hdr not in valid_hosts:
+            host_ok = host_hdr in valid_hosts
+            if not host_ok and host_hdr.endswith(":443") and host_hdr[:-4] in valid_hosts:
+                host_ok = True
+            elif not host_ok and host_hdr.endswith(":80") and host_hdr[:-3] in valid_hosts:
+                host_ok = True
+            if not host_ok:
                 self._send_json({"ok": False, "error": "Forbidden Host"}, status=403)
                 return False
             origin_hdr = (self.headers.get("Origin") or "").strip()
             if origin_hdr:
-                parsed_origin = urlparse(origin_hdr)
-                if parsed_origin.scheme not in ("http", "https") or parsed_origin.netloc.lower() not in valid_hosts:
+                norm_origin = _normalize_origin_header(origin_hdr)
+                if not norm_origin or norm_origin not in valid_origins:
                     self._send_json({"ok": False, "error": "Forbidden Origin"}, status=403)
                     return False
             return True
@@ -3791,7 +4004,14 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 meta_tag = f'<meta name="agy-csrf" content="{token}" />\n'
                 if "</head>" in html_text:
                     html_text = html_text.replace("</head>", meta_tag + "</head>", 1)
-                self._send_bytes(html_text.encode("utf-8"), "text/html; charset=utf-8")
+                data = html_text.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy", "object-src 'none'; frame-ancestors 'none'; base-uri 'self'")
+                self.end_headers()
+                self.wfile.write(data)
                 return
 
             if path.startswith("/static/"):
@@ -3817,7 +4037,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 qs = parse_qs(parsed.query)
                 try:
                     fpath = bridge.local_llm.resolve_media_path(_qs(qs, "sessionId"), _qs(qs, "file"))
-                    self._send_bytes(fpath.read_bytes(), _IMG_MIME.get(fpath.suffix.lower(), "application/octet-stream"), "public, max-age=3600")
+                    self._send_file_range(fpath, _IMG_MIME.get(fpath.suffix.lower(), "application/octet-stream"), cache_control="private, no-store")
                 except FileNotFoundError:
                     self.send_error(HTTPStatus.NOT_FOUND)
                 except Exception:
@@ -3837,7 +4057,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 if base not in fpath.parents or not fpath.is_file():
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
-                self._send_bytes(fpath.read_bytes(), _IMG_MIME.get(fpath.suffix.lower(), "application/octet-stream"), "public, max-age=3600")
+                self._send_file_range(fpath, _IMG_MIME.get(fpath.suffix.lower(), "application/octet-stream"), cache_control="private, no-store")
                 return
 
             if path == "/api/file/raw":
@@ -3929,7 +4149,7 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                                 with zipfile.ZipFile(target, "r") as zf:
                                     infos = zf.infolist()
                                     total_cnt = len(infos)
-                                    for zi in infos:
+                                    for zi in infos[:MAX_ARCHIVE_INSPECT_MEMBERS]:
                                         total_uncomp += int(zi.file_size or 0)
                                         if len(entries) < 300:
                                             entries.append({
@@ -3941,9 +4161,11 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                             else:
                                 import tarfile
                                 with tarfile.open(target, "r:*") as tf:
-                                    members = tf.getmembers()
-                                    total_cnt = len(members)
-                                    for m in members:
+                                    while total_cnt < MAX_ARCHIVE_INSPECT_MEMBERS:
+                                        m = tf.next()
+                                        if m is None:
+                                            break
+                                        total_cnt += 1
                                         total_uncomp += int(m.size or 0)
                                         if len(entries) < 300:
                                             entries.append({
@@ -3952,6 +4174,8 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                                                 "compressedSize": 0,
                                                 "isDir": m.isdir(),
                                             })
+                                    if total_cnt >= MAX_ARCHIVE_INSPECT_MEMBERS:
+                                        archive_err = f"已達預覽掃描上限（前 {MAX_ARCHIVE_INSPECT_MEMBERS} 筆）"
                         except Exception as zexc:
                             archive_err = str(zexc)
                         self._send_json({
@@ -4118,12 +4342,16 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 return
 
             if parsed.path == "/events":
+                try:
+                    q = bridge.subscribe()
+                except RuntimeError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=503)
+                    return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
-                q = bridge.subscribe()
                 try:
                     self.wfile.write(b": connected\n\n")
                     self.wfile.flush()
@@ -4147,6 +4375,13 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
 
         def do_POST(self) -> None:
             self._body_consumed = False
+            if self.headers.get("Transfer-Encoding"):
+                self._send_json({"ok": False, "error": "Transfer-Encoding is not supported"}, status=501, close=True)
+                return
+            cl_all = self.headers.get_all("Content-Length") or []
+            if len(cl_all) > 1:
+                self._send_json({"ok": False, "error": "Duplicate Content-Length headers"}, status=400, close=True)
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/api/upload/raw":
                 if not self._check_origin_and_host():
@@ -4158,6 +4393,9 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 try:
                     from urllib.parse import unquote
                     clen = int(self.headers.get("Content-Length") or "0")
+                    if clen < 0 or clen > MAX_RAW_UPLOAD_BYTES:
+                        self._send_json({"ok": False, "error": f"檔案大小超過 {MAX_RAW_UPLOAD_BYTES // (1024 * 1024)} MB 上限"}, status=413, close=True)
+                        return
                     sid = unquote(self.headers.get("X-Session-Id") or "") or bridge.current_session_id or "shared"
                     fname = unquote(self.headers.get("X-File-Name") or "") or "attachment.bin"
                     fmime = unquote(self.headers.get("X-File-Mime") or "") or "application/octet-stream"
@@ -4189,6 +4427,9 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                 try:
                     from urllib.parse import unquote
                     clen = int(self.headers.get("Content-Length") or "0")
+                    if clen < 0 or clen > MAX_RAW_UPLOAD_BYTES:
+                        self._send_json({"ok": False, "error": f"檔案大小超過 {MAX_RAW_UPLOAD_BYTES // (1024 * 1024)} MB 上限"}, status=413, close=True)
+                        return
                     rid = unquote(self.headers.get("X-Room-Id") or "") or "pub_lounge"
                     fname = unquote(self.headers.get("X-File-Name") or "") or "attachment.bin"
                     fmime = unquote(self.headers.get("X-File-Mime") or "") or "application/octet-stream"
@@ -4743,6 +4984,10 @@ def make_handler(bridge: AcpBridge, allowed_hosts: set[str] | None = None, csrf_
                     return
 
                 self.send_error(HTTPStatus.NOT_FOUND)
+            except PermissionError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=403)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
             except Exception:
                 traceback.print_exc(file=sys.stderr)
                 self._send_json({"ok": False, "error": "Internal server error"}, status=500)
@@ -4769,7 +5014,7 @@ def main() -> None:
     args = parser.parse_args()
 
     bind_host = str(args.host or "").strip().lower()
-    if bind_host not in {"127.0.0.1", "localhost", "::1"} and os.environ.get("AGY_ALLOW_REMOTE") != "1":
+    if not _is_loopback_host(bind_host) and os.environ.get("AGY_ALLOW_REMOTE") != "1":
         print(
             f"[agy-webui] SECURITY ERROR: Refusing to bind to non-loopback host '{args.host}'.\n"
             "[agy-webui] AGY WebUI is a local-only tool without login authentication.\n"
@@ -4786,14 +5031,15 @@ def main() -> None:
         for part in str(raw or "").split(",")
         if part.strip()
     ]
-    valid_extra_hosts: list[str] = []
+    valid_extra_raw: list[str] = []
     for raw_host in raw_extra_hosts:
         norm = _normalize_allowed_host(raw_host)
         if norm:
-            valid_extra_hosts.append(norm)
+            valid_extra_raw.append(raw_host)
         else:
             print(f"[agy-webui] WARNING: Ignoring invalid --allow-host / AGY_ALLOW_HOSTS entry: {raw_host!r}", file=sys.stderr)
-    allowed_hosts = _build_allowed_hosts(args.host, args.port, valid_extra_hosts)
+    allowed_hosts = _build_allowed_hosts(args.host, args.port, valid_extra_raw)
+    allowed_origins = _build_allowed_origins(args.host, args.port, valid_extra_raw)
 
     bridge = AcpBridge(default_cwd=args.cwd, skip_permissions=args.skip_permissions)
     print(f"[agy-webui] Starting agy acp (cwd={args.cwd})...")
@@ -4802,14 +5048,17 @@ def main() -> None:
     print(f"[agy-webui] Connected to {agent.get('name', 'ACP')} v{agent.get('version', '?')}")
     url = f"http://{args.host}:{args.port}/"
     print(f"[agy-webui] Open in Chrome: {url}")
-    if valid_extra_hosts:
-        print(f"[agy-webui] Allowed extra hosts: {', '.join(sorted(set(valid_extra_hosts)))}")
+    if valid_extra_raw:
+        print(f"[agy-webui] Allowed extra hosts: {', '.join(sorted(set(valid_extra_raw)))}")
 
     bridge.scheduler.start()
     bridge.reddit_radar.start()
     bridge.discord.start()
     csrf_token = secrets.token_urlsafe(24)
-    server = QuietThreadingHTTPServer((args.host, args.port), make_handler(bridge, allowed_hosts, csrf_token))
+    server = QuietThreadingHTTPServer(
+        (args.host, args.port),
+        make_handler(bridge, allowed_hosts, csrf_token, allowed_origins=allowed_origins),
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
