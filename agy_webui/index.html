@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
-<link rel="stylesheet" href="/static/v05.css?v=20261219c" />
+<link rel="stylesheet" href="/static/v05.css?v=20261221a" />
 <link rel="stylesheet" href="/static/v07.css?v=20261219c" />
 </head>
 <body>
@@ -4379,6 +4379,111 @@ window.dispatchTaskTo4N = async function dispatchTaskTo4N(promptText, preferredM
 
 /* Rich Composer, Caret Manager, Media Probe & Smart Upload -> extracted to /static/rich_composer.js */
 
+async function runBangCommand(cmdText) {
+  const chat = $("chat");
+  if (!chat) return;
+  const cwd = $("cwdInput")?.value?.trim() || "";
+  const card = document.createElement("div");
+  card.className = "bang-card";
+  card.innerHTML =
+    `<div class="bang-head">` +
+      `<div class="bang-cmd-wrap"><span class="bang-prompt">$</span><span class="bang-cmd" title="${escapeHtml(cmdText)}">${escapeHtml(cmdText)}</span></div>` +
+      `<div class="bang-meta"><span class="bang-badge warn">執行中…</span></div>` +
+    `</div>` +
+    `<div class="bang-body"><div class="bang-cwd">${escapeHtml(cwd || "預設工作目錄")}</div><pre class="bang-pre">正在執行本機指令（0 Token）…</pre></div>`;
+  chat.appendChild(card);
+  chat.scrollTop = chat.scrollHeight;
+
+  const badgeEl = card.querySelector(".bang-badge");
+  const metaEl = card.querySelector(".bang-meta");
+  const bodyEl = card.querySelector(".bang-body");
+
+  try {
+    const res = await fetch("/api/shell/exec", {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, CSRF_TOKEN ? { "X-AGY-Token": CSRF_TOKEN } : {}),
+      body: JSON.stringify({ command: cmdText, cwd }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (!res.ok || data.ok === false) {
+      if (badgeEl) {
+        badgeEl.className = "bang-badge " + (data.disabled ? "warn" : "err");
+        badgeEl.textContent = data.disabled ? "未啟用" : `HTTP ${res.status}`;
+      }
+      if (bodyEl) {
+        bodyEl.innerHTML = `<pre class="bang-pre stderr">${escapeHtml(data.error || "指令執行失敗")}</pre>`;
+      }
+      chat.scrollTop = chat.scrollHeight;
+      return;
+    }
+
+    const okExit = data.exitCode === 0 && !data.timedOut;
+    if (badgeEl) {
+      badgeEl.className = "bang-badge " + (data.timedOut ? "warn" : (okExit ? "ok" : "err"));
+      badgeEl.textContent = data.timedOut ? "逾時" : `exit ${data.exitCode}`;
+    }
+    if (metaEl && typeof data.durationMs === "number") {
+      const dur = document.createElement("span");
+      dur.style.color = "var(--muted)";
+      dur.textContent = data.durationMs >= 1000 ? `${(data.durationMs / 1000).toFixed(2)}s` : `${data.durationMs}ms`;
+      metaEl.appendChild(dur);
+    }
+
+    const outTxt = String(data.stdout || "");
+    const errTxt = String(data.stderr || "");
+    const combined = [outTxt, errTxt].filter(Boolean).join("\n");
+    let bodyHtml = `<div class="bang-cwd">${escapeHtml(data.cwd || cwd)}</div>`;
+    if (outTxt) {
+      bodyHtml += `<pre class="bang-pre">${escapeHtml(outTxt)}</pre>`;
+    }
+    if (errTxt) {
+      bodyHtml += `<pre class="bang-pre stderr">${escapeHtml(errTxt)}</pre>`;
+    }
+    if (!outTxt && !errTxt) {
+      bodyHtml += `<pre class="bang-pre" style="color:var(--muted)">(無輸出)</pre>`;
+    }
+    if (data.truncated) {
+      bodyHtml += `<div style="font-size:10.5px;color:#fbbf24;margin-top:4px;">輸出超過 64 KB，已自動截斷。</div>`;
+    }
+    bodyHtml += `<div class="bang-acts"><button type="button" class="bang-act-btn" data-bang-act="copy">📋 複製輸出</button><button type="button" class="bang-act-btn" data-bang-act="insert">💬 帶入對話</button></div>`;
+    if (bodyEl) {
+      bodyEl.innerHTML = bodyHtml;
+      bodyEl.querySelector('[data-bang-act="copy"]')?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget;
+        try {
+          await navigator.clipboard.writeText(combined || cmdText);
+          if (btn) {
+            btn.textContent = "✓ 已複製";
+            setTimeout(() => { btn.textContent = "📋 複製輸出"; }, 1200);
+          }
+        } catch {}
+      });
+      bodyEl.querySelector('[data-bang-act="insert"]')?.addEventListener("click", () => {
+        const snippet = "```text\n$ " + cmdText + "\n" + (combined || "(無輸出)").slice(0, 8000) + "\n```\n";
+        const inp = $("input");
+        if (inp) {
+          inp.focus();
+          if (inp.isContentEditable) {
+            document.execCommand("insertText", false, snippet);
+          } else {
+            inp.value = (inp.value ? inp.value + "\n" : "") + snippet;
+          }
+        }
+      });
+    }
+    chat.scrollTop = chat.scrollHeight;
+  } catch (e) {
+    if (badgeEl) {
+      badgeEl.className = "bang-badge err";
+      badgeEl.textContent = "失敗";
+    }
+    if (bodyEl) {
+      bodyEl.innerHTML = `<pre class="bang-pre stderr">${escapeHtml(e?.message || String(e))}</pre>`;
+    }
+    chat.scrollTop = chat.scrollHeight;
+  }
+}
+
 async function sendPrompt(mode = "queue", overrideText = null) {
   const isOverride = typeof overrideText === "string";
   let text = "";
@@ -4412,6 +4517,12 @@ async function sendPrompt(mode = "queue", overrideText = null) {
   if (btwMatch && window.QuoteAnnotatorUI?.openBtwSideQuestion) {
     if (!isOverride) clearRichEditor();
     window.QuoteAnnotatorUI.openBtwSideQuestion((btwMatch[1] || "").trim());
+    return;
+  }
+  const bangMatch = imgs.length === 0 ? text.trim().match(/^!\s*(\S[\s\S]*)$/) : null;
+  if (bangMatch) {
+    if (!isOverride) clearRichEditor();
+    await runBangCommand(bangMatch[1].trim());
     return;
   }
   if (!isOverride && window._learnMyEmojis) window._learnMyEmojis(text);
