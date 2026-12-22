@@ -6,7 +6,7 @@
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
 <link rel="stylesheet" href="/static/v05.css?v=20261222c" />
-<link rel="stylesheet" href="/static/v07.css?v=20261219c" />
+<link rel="stylesheet" href="/static/v07.css?v=20261222a" />
 </head>
 <body>
 <div id="app" class="app">
@@ -160,7 +160,8 @@
           <button class="view-tab" data-view="ops">🖥️ 系統總覽</button>
         </div>
         <div id="sessInfo" style="font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap">尚未選擇對話</div>
-        <div class="topbar-right-tools">
+        <button id="toggleTopToolsBtn" type="button" class="top-tools-toggle" aria-expanded="false" aria-controls="sessInfo topbarRightTools chatTopControls" title="展開 / 收合上方工具列">▾ 工具</button>
+        <div id="topbarRightTools" class="topbar-right-tools">
           <button id="topDcConsoleBtn" type="button" class="top-tool-btn" style="display:none" title="開啟 Discord 即時控制台">
             <span id="topDcDot" class="top-dc-dot"></span>
             <span>🎛️ DC</span>
@@ -297,7 +298,7 @@
         <div id="attachPreview" class="attach-preview" style="display:none"></div>
         <div class="compose-row">
           <button id="bangModeBadge" type="button" class="bang-mode-badge" style="display:none" title="本機指令模式（輸入框為空時按 Backspace、Esc 或點擊此處退回一般對話模式）">!</button>
-          <div id="input" class="rich-input is-empty" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-placeholder="直接打字、Ctrl+V 貼圖/檔案，或拖放圖片／影片（圖片與影片都會直接插在文字游標正中間，影片自動背景單併發預處理！）…"></div>
+          <div id="input" class="rich-input is-empty" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-placeholder="輸入訊息，或貼上／拖放圖片與檔案…"></div>
           <div style="display:flex; flex-direction:column; gap:6px">
             <button id="sendBtn" class="primary" style="min-width:96px; height:36px">送出</button>
             <button id="interruptBtn" class="warn" style="min-width:96px; display:none" title="立刻打斷 AI 並改執行這句（Ctrl+Shift+Enter）">⚡ 強制插話</button>
@@ -4700,6 +4701,27 @@ $("toggleSidebarBtn").onclick = () => {
   localStorage.setItem(LS.SIDEBAR_COLLAPSED, $("app").classList.contains("sidebar-collapsed") ? "1" : "0");
   requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
 };
+
+(() => {
+  const topbar = document.querySelector("header.topbar");
+  const btn = $("toggleTopToolsBtn");
+  if (!topbar || !btn) return;
+  const LS_KEY = "agy_mobile_topbar_open";
+  const applyTopTools = (open) => {
+    topbar.classList.toggle("mobile-tools-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.textContent = open ? "▴ 收合" : "▾ 工具";
+  };
+  let initOpen = false;
+  try { initOpen = localStorage.getItem(LS_KEY) === "1"; } catch {}
+  applyTopTools(initOpen);
+  btn.addEventListener("click", () => {
+    const next = !topbar.classList.contains("mobile-tools-open");
+    applyTopTools(next);
+    try { localStorage.setItem(LS_KEY, next ? "1" : "0"); } catch {}
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  });
+})();
 
 $("enterMode").checked = localStorage.getItem(LS.ENTER_NEWLINE) !== "0";
 $("enterMode").onchange = () => {
