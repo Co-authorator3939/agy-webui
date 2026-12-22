@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
-<link rel="stylesheet" href="/static/v05.css?v=20261222a" />
+<link rel="stylesheet" href="/static/v05.css?v=20261222b" />
 <link rel="stylesheet" href="/static/v07.css?v=20261219c" />
 </head>
 <body>
@@ -4419,7 +4419,7 @@ async function runBangCommand(cmdText) {
     `</div>` +
     `<div class="bang-body"><div class="bang-cwd">${escapeHtml(cwd || "預設工作目錄")}</div><pre class="bang-pre">正在執行本機指令（0 Token）…</pre></div>`;
   chat.appendChild(card);
-  chat.scrollTop = chat.scrollHeight;
+  scrollToBottom(true);
 
   const badgeEl = card.querySelector(".bang-badge");
   const metaEl = card.querySelector(".bang-meta");
@@ -4440,7 +4440,7 @@ async function runBangCommand(cmdText) {
       if (bodyEl) {
         bodyEl.innerHTML = `<pre class="bang-pre stderr">${escapeHtml(data.error || "指令執行失敗")}</pre>`;
       }
-      chat.scrollTop = chat.scrollHeight;
+      scrollToBottom(true);
       return;
     }
 
@@ -4499,7 +4499,7 @@ async function runBangCommand(cmdText) {
         }
       });
     }
-    chat.scrollTop = chat.scrollHeight;
+    scrollToBottom(true);
   } catch (e) {
     if (badgeEl) {
       badgeEl.className = "bang-badge err";
@@ -4508,7 +4508,7 @@ async function runBangCommand(cmdText) {
     if (bodyEl) {
       bodyEl.innerHTML = `<pre class="bang-pre stderr">${escapeHtml(e?.message || String(e))}</pre>`;
     }
-    chat.scrollTop = chat.scrollHeight;
+    scrollToBottom(true);
   }
 }
 

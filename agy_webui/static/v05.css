@@ -1205,6 +1205,7 @@ body.workbench-claude .sess-scan-bar::after {
 
 /* Direct `!` shell execution terminal card */
 .bang-card {
+  flex: 0 0 auto;
   margin: 8px 0;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.24);
