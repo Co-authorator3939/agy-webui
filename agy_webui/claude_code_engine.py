@@ -658,11 +658,21 @@ def _now_iso() -> str:
 
 
 def _build_claude_env(*, include_credentials: bool = True) -> dict[str, str]:
+    extra: dict[str, str] | None = None
+    if include_credentials:
+        extra = {}
+        for k in ("API_TIMEOUT_MS", "MCP_TOOL_TIMEOUT", "BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"):
+            v = str(os.environ.get(k) or "").strip()
+            if v.isdigit() and int(v) > 0:
+                extra[k] = v
+        # Default API_TIMEOUT_MS to 30 min (1,800,000 ms) so waiting on long subagents does not time out at 600s
+        extra.setdefault("API_TIMEOUT_MS", "1800000")
     return build_safe_child_env(
         allow_agy=False,
         allow_gemini=False,
         allow_google=False,
         allow_anthropic=include_credentials,
+        extra_env=extra,
     )
 
 
