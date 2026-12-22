@@ -2714,6 +2714,10 @@ class AcpBridge:
         return self.list_queue()
 
     def promote_queued_item(self, item_id: str) -> list[dict[str, Any]]:
+        if item_id.startswith("clq_") and hasattr(self, "claude_code"):
+            changed, snap, _ = self.claude_code.promote_queued_item(item_id)
+            if changed:
+                return snap
         for w in self._alive_workers():
             changed, snap, _ = w.promote_queued_item(item_id)
             if changed:
@@ -3679,7 +3683,7 @@ def make_handler(
             out = bridge.local_llm.submit_prompt(session_id, blocks, inject_memory=inject_mem, cwd=_bstr(b, "cwd", bridge.default_cwd))
         elif is_claude_session_id(session_id):
             try:
-                out = bridge.claude_code.submit_prompt(session_id, blocks, cwd=_bstr(b, "cwd", bridge.default_cwd))
+                out = bridge.claude_code.submit_prompt(session_id, blocks, cwd=_bstr(b, "cwd", bridge.default_cwd), mode=_bstr(b, "mode", "queue"))
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}, 400
             except FileNotFoundError as exc:
