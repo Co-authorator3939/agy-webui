@@ -839,6 +839,7 @@ class ClaudeCodeEngine:
         self._active_procs: dict[str, subprocess.Popen[str]] = {}
         self._cancel_flags: dict[str, threading.Event] = {}
         self._queues: dict[str, list[dict[str, Any]]] = {}
+        self._interrupt_resume_sessions: set[str] = set()
         self._live_turns: dict[str, dict[str, Any]] = {}
         self._cli_meta_cache: dict[str, tuple[int, int, dict[str, Any] | None]] = {}
         self._cli_analytics_cache: dict[str, tuple[int, int, dict[str, Any] | None]] = {}
@@ -1666,6 +1667,7 @@ class ClaudeCodeEngine:
         self.cancel_turn(session_id)
         with self._lock:
             self._queues.pop(session_id, None)
+            self._interrupt_resume_sessions.discard(session_id)
             self._live_turns.pop(session_id, None)
             existing = self._read_session_locked(session_id)
             is_native = bool((existing and existing.get("source") == "cli") or session_id in self._cli_index)
@@ -1859,7 +1861,7 @@ class ClaudeCodeEngine:
     def list_queue(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             return [
-                {"id": it["id"], "preview": it["preview"], "mode": "queue", "createdAt": it["createdAt"]}
+                {"id": it["id"], "preview": it["preview"], "mode": str(it.get("mode") or "queue"), "createdAt": it["createdAt"]}
                 for it in self._queues.get(session_id, [])
             ]
 
@@ -1881,6 +1883,69 @@ class ClaudeCodeEngine:
             return True, snap, removed_sid
         return False, [], ""
 
+    def promote_queued_item(self, item_id: str) -> tuple[bool, list[dict[str, Any]], str]:
+        target_sid = ""
+        snap: list[dict[str, Any]] = []
+        proc_to_kill: subprocess.Popen[str] | None = None
+        dispatch_item: dict[str, Any] | None = None
+        dispatch_cancel_ev: threading.Event | None = None
+        with self._lock:
+            for sid, q in self._queues.items():
+                for idx, it in enumerate(q):
+                    if it.get("id") == item_id:
+                        found = q.pop(idx)
+                        found["mode"] = "interrupt"
+                        target_sid = sid
+                        if sid in self._busy_sessions:
+                            q.insert(0, found)
+                            self._interrupt_resume_sessions.add(sid)
+                            ev = self._cancel_flags.get(sid)
+                            if ev is not None:
+                                ev.set()
+                            proc_to_kill = self._active_procs.get(sid)
+                        else:
+                            next_text = _extract_prompt_text(found.get("blocks") or [])
+                            sess = self._ensure_session_materialized_locked(sid)
+                            if next_text and sess is not None:
+                                self._interrupt_resume_sessions.discard(sid)
+                                self._busy_sessions.add(sid)
+                                dispatch_cancel_ev = threading.Event()
+                                self._cancel_flags[sid] = dispatch_cancel_ev
+                                dispatch_item = found
+                            else:
+                                q.insert(0, found)
+                        snap = self.list_queue(sid)
+                        break
+                if target_sid:
+                    break
+        if not target_sid:
+            return False, [], ""
+        if proc_to_kill is not None:
+            _terminate_proc_tree(proc_to_kill)
+        self._broadcast("queue_update", {"sessionId": target_sid, "queue": snap})
+        if dispatch_item is not None and dispatch_cancel_ev is not None:
+            next_blocks = dispatch_item.get("blocks") or []
+            next_text = _extract_prompt_text(next_blocks)
+            self._broadcast(
+                "interject_dispatched",
+                {
+                    "id": dispatch_item["id"],
+                    "mode": "interrupt",
+                    "sessionId": target_sid,
+                    "preview": dispatch_item["preview"],
+                    "prompt": next_blocks,
+                },
+            )
+            self._pool_changed()
+            t = threading.Thread(
+                target=self._run_turn_thread,
+                args=(target_sid, next_blocks, next_text, str(dispatch_item.get("cwd") or ""), dispatch_cancel_ev),
+                name=f"claude-turn-{target_sid[-6:]}",
+                daemon=True,
+            )
+            t.start()
+        return True, snap, target_sid
+
     def get_live_turn_snapshot(self, session_id: str) -> dict[str, Any] | None:
         with self._lock:
             lt = self._live_turns.get(session_id)
@@ -1895,10 +1960,14 @@ class ClaudeCodeEngine:
                 "startedAt": str(lt.get("startedAt") or ""),
             }
 
-    def cancel_turn(self, session_id: str) -> bool:
+    def cancel_turn(self, session_id: str, *, resume_queue: bool = False) -> bool:
         proc: subprocess.Popen[str] | None = None
         had_turn = False
         with self._lock:
+            if resume_queue:
+                self._interrupt_resume_sessions.add(session_id)
+            else:
+                self._interrupt_resume_sessions.discard(session_id)
             ev = self._cancel_flags.get(session_id)
             if ev is not None:
                 ev.set()
@@ -1918,10 +1987,18 @@ class ClaudeCodeEngine:
     # ------------------------------------------------------------------
     # Prompt Execution (Streaming NDJSON)
     # ------------------------------------------------------------------
-    def submit_prompt(self, session_id: str, blocks: list[dict[str, Any]], cwd: str = "") -> dict[str, Any]:
+    def submit_prompt(
+        self,
+        session_id: str,
+        blocks: list[dict[str, Any]],
+        cwd: str = "",
+        mode: str = "queue",
+    ) -> dict[str, Any]:
         prompt_text = _extract_prompt_text(blocks)
         if not prompt_text:
             raise ValueError("Empty prompt")
+        norm_mode = "interrupt" if str(mode or "").strip().lower() == "interrupt" else "queue"
+        proc_to_kill: subprocess.Popen[str] | None = None
 
         with self._lock:
             sess = self._ensure_session_materialized_locked(session_id)
@@ -1932,20 +2009,38 @@ class ClaudeCodeEngine:
                     "id": f"clq_{uuid.uuid4().hex[:8]}",
                     "blocks": blocks,
                     "cwd": cwd,
+                    "mode": norm_mode,
                     "preview": prompt_text[:80],
                     "createdAt": _now_iso(),
                 }
-                self._queues.setdefault(session_id, []).append(item)
+                q = self._queues.setdefault(session_id, [])
+                if norm_mode == "interrupt":
+                    q.insert(0, item)
+                    self._interrupt_resume_sessions.add(session_id)
+                    ev = self._cancel_flags.get(session_id)
+                    if ev is not None:
+                        ev.set()
+                    proc_to_kill = self._active_procs.get(session_id)
+                else:
+                    q.append(item)
                 snap = self.list_queue(session_id)
                 queued = True
             else:
                 queued = False
+                self._interrupt_resume_sessions.discard(session_id)
                 self._busy_sessions.add(session_id)
                 cancel_ev = threading.Event()
                 self._cancel_flags[session_id] = cancel_ev
         if queued:
+            if proc_to_kill is not None:
+                _terminate_proc_tree(proc_to_kill)
             self._broadcast("queue_update", {"sessionId": session_id, "queue": snap})
-            return {"status": "queued", "sessionId": session_id, "isClaude": True, "queue": snap}
+            return {
+                "status": "interrupting" if norm_mode == "interrupt" else "queued",
+                "sessionId": session_id,
+                "isClaude": True,
+                "queue": snap,
+            }
 
         self._pool_changed()
         t = threading.Thread(
@@ -2389,8 +2484,10 @@ class ClaudeCodeEngine:
                     if not error:
                         error = f"保存對話狀態失敗：{redact_secrets(str(wexc))}"
 
+            resume_after_interrupt = session_id in self._interrupt_resume_sessions
+            self._interrupt_resume_sessions.discard(session_id)
             q = self._queues.get(session_id)
-            if not interrupted and q and sess is not None:
+            if (not interrupted or resume_after_interrupt) and q and sess is not None:
                 next_item = q.pop(0)
                 queue_snap = self.list_queue(session_id)
                 next_cancel_ev = threading.Event()
@@ -2421,7 +2518,7 @@ class ClaudeCodeEngine:
                     "interject_dispatched",
                     {
                         "id": next_item["id"],
-                        "mode": "queue",
+                        "mode": str(next_item.get("mode") or "queue"),
                         "sessionId": session_id,
                         "preview": next_item["preview"],
                         "prompt": next_blocks,
