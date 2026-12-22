@@ -1340,16 +1340,26 @@ class AcpBridge:
             raise
 
     def _reaper_loop(self) -> None:
+        try:
+            raw_reap = float(os.environ.get("AGY_WORKER_IDLE_REAP_SEC", "1800"))
+            reap_sec = max(600.0, raw_reap) if math.isfinite(raw_reap) else 1800.0
+        except (TypeError, ValueError):
+            reap_sec = 1800.0
         while not self._reaper_stop.wait(60.0):
             to_stop: list[AcpWorker] = []
             now = time.time()
+            active_sid = self.current_session_id
             with self.pool_lock:
                 alive = [w for w in self.workers if w.is_alive()]
                 if len(alive) > 1:
                     for w in alive:
                         if w is self.primary_worker:
                             continue
-                        if w.is_idle() and (now - w.last_used_at) > 600.0:
+                        if active_sid and w.session_id == active_sid:
+                            continue
+                        if w.has_active_subagents(window_sec=reap_sec):
+                            continue
+                        if w.is_idle() and (now - w.last_used_at) > reap_sec:
                             to_stop.append(w)
                     for w in to_stop:
                         if w in self.workers:
