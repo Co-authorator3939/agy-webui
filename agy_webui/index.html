@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AGY WebUI v0.7 · AI 助手指揮艦橋 × 數據星象工作台</title>
 <link rel="stylesheet" href="/static/base_inline.css?v=20261204b" />
-<link rel="stylesheet" href="/static/v05.css?v=20261221a" />
+<link rel="stylesheet" href="/static/v05.css?v=20261222a" />
 <link rel="stylesheet" href="/static/v07.css?v=20261219c" />
 </head>
 <body>
@@ -296,6 +296,7 @@
         <div id="pendingReactionsBar" class="pending-react-bar" aria-label="下次發話將告知的表情反應"></div>
         <div id="attachPreview" class="attach-preview" style="display:none"></div>
         <div class="compose-row">
+          <button id="bangModeBadge" type="button" class="bang-mode-badge" style="display:none" title="本機指令模式（輸入框為空時按 Backspace、Esc 或點擊此處退回一般對話模式）">!</button>
           <div id="input" class="rich-input is-empty" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-placeholder="直接打字、Ctrl+V 貼圖/檔案，或拖放圖片／影片（圖片與影片都會直接插在文字游標正中間，影片自動背景單併發預處理！）…"></div>
           <div style="display:flex; flex-direction:column; gap:6px">
             <button id="sendBtn" class="primary" style="min-width:96px; height:36px">送出</button>
@@ -4379,6 +4380,32 @@ window.dispatchTaskTo4N = async function dispatchTaskTo4N(promptText, preferredM
 
 /* Rich Composer, Caret Manager, Media Probe & Smart Upload -> extracted to /static/rich_composer.js */
 
+function isRichInputEmpty() {
+  if (typeof syncRichEmpty === "function") syncRichEmpty();
+  const ed = $("input");
+  return !ed || ed.classList.contains("is-empty");
+}
+
+function setBangMode(active) {
+  const on = Boolean(active);
+  state.bangMode = on;
+  const badge = $("bangModeBadge");
+  const ed = $("input");
+  if (badge) badge.style.display = on ? "inline-flex" : "none";
+  if (ed) {
+    if (!ed.dataset.origPlaceholder) {
+      ed.dataset.origPlaceholder = ed.getAttribute("data-placeholder") || "";
+    }
+    ed.classList.toggle("bang-mode-active", on);
+    ed.setAttribute(
+      "data-placeholder",
+      on
+        ? "輸入本機指令（Enter 執行，輸入框為空按 Backspace 或 Esc 退回一般對話）…"
+        : ed.dataset.origPlaceholder
+    );
+  }
+}
+
 async function runBangCommand(cmdText) {
   const chat = $("chat");
   if (!chat) return;
@@ -4459,6 +4486,7 @@ async function runBangCommand(cmdText) {
         } catch {}
       });
       bodyEl.querySelector('[data-bang-act="insert"]')?.addEventListener("click", () => {
+        setBangMode(false);
         const snippet = "```text\n$ " + cmdText + "\n" + (combined || "(無輸出)").slice(0, 8000) + "\n```\n";
         const inp = $("input");
         if (inp) {
@@ -4519,10 +4547,16 @@ async function sendPrompt(mode = "queue", overrideText = null) {
     window.QuoteAnnotatorUI.openBtwSideQuestion((btwMatch[1] || "").trim());
     return;
   }
+  const isBangActive = !isOverride && !!state.bangMode && imgs.length === 0;
   const bangMatch = imgs.length === 0 ? text.trim().match(/^!\s*(\S[\s\S]*)$/) : null;
-  if (bangMatch) {
-    if (!isOverride) clearRichEditor();
-    await runBangCommand(bangMatch[1].trim());
+  if (isBangActive || bangMatch) {
+    const cmdText = isBangActive ? text.trim().replace(/^!\s*/, "") : bangMatch[1].trim();
+    if (!cmdText) return;
+    if (!isOverride) {
+      clearRichEditor();
+      setBangMode(false);
+    }
+    await runBangCommand(cmdText);
     return;
   }
   if (!isOverride && window._learnMyEmojis) window._learnMyEmojis(text);
@@ -4672,11 +4706,36 @@ $("enterMode").onchange = () => {
   localStorage.setItem(LS.ENTER_NEWLINE, $("enterMode").checked ? "1" : "0");
 };
 
+$("bangModeBadge")?.addEventListener("click", () => {
+  setBangMode(false);
+  $("input")?.focus();
+});
+
 $("input").addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return;
+  if (!state.bangMode && e.key === "!" && !e.ctrlKey && !e.metaKey && !e.altKey && isRichInputEmpty()) {
+    e.preventDefault();
+    setBangMode(true);
+    return;
+  }
+  if (state.bangMode && e.key === "Backspace" && isRichInputEmpty()) {
+    e.preventDefault();
+    setBangMode(false);
+    return;
+  }
+  if (e.key === "Escape" && state.bangMode) {
+    e.preventDefault();
+    setBangMode(false);
+    return;
+  }
   if (e.key === "Escape" && state.replyTarget) {
     e.preventDefault();
     clearReplyTarget();
+    return;
+  }
+  if (state.bangMode && e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendPrompt("queue");
     return;
   }
   if (e.key === "Enter" && e.ctrlKey && e.shiftKey) {
@@ -4692,7 +4751,31 @@ $("input").addEventListener("keydown", (e) => {
   }
 });
 
-$("input").addEventListener("input", () => { syncRichEmpty(); saveRichCaret(); });
+$("input").addEventListener("input", (e) => {
+  syncRichEmpty();
+  if (!e.isComposing && !state.bangMode) {
+    const ed = $("input");
+    const hasRichChild = ed && ed.querySelector("img, .rich-att-chip, .rich-quote-chip, .rich-paste-chip, .rich-file-chip");
+    if (ed && !hasRichChild) {
+      const raw = (ed.textContent || "").replace(/\u200B/g, "");
+      if (raw.startsWith("!")) {
+        const rest = raw.slice(1);
+        ed.textContent = rest;
+        syncRichEmpty();
+        if (rest) {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(ed);
+          range.collapse(false);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+        setBangMode(true);
+      }
+    }
+  }
+  saveRichCaret();
+});
 $("input").addEventListener("keyup", saveRichCaret);
 $("input").addEventListener("mouseup", saveRichCaret);
 
