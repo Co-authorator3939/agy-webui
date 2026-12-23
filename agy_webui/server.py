@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import ipaddress
@@ -3455,34 +3456,49 @@ def make_handler(
     def _get_sessions_tree(qs: dict[str, list[str]]) -> dict[str, Any]:
         cwd = _qs(qs, "cwd", bridge.default_cwd)
         query = _qs(qs, "q")
-        acp_list: list[dict[str, Any]] = []
-        try:
-            idle_w = next((w for w in bridge._alive_workers() if w.is_idle()), None)
-            if idle_w is not None:
-                acp_list = idle_w.rpc("session/list", {"cwd": cwd}, timeout=8.0).get("sessions") or []
-        except Exception:
-            acp_list = []
-        tree = bridge.sessions_store.list_tree(
-            acp_list,
-            include_archived=_qbool(qs, "archived"),
-            include_subagents=_qbool(qs, "subagents"),
-            query=query,
-            default_cwd=cwd,
-            cat_rooms=bridge.personas.get_cat_rooms(),
-            analytics=bridge.analytics,
-        )
-        tree["localRooms"] = bridge.sessions_store.apply_custom_order(
-            "local", bridge.local_llm.list_sessions(query=query), "sessionId"
-        )
+        include_archived = _qbool(qs, "archived")
+        include_subagents = _qbool(qs, "subagents")
+
+        def _load_agy_tree() -> dict[str, Any]:
+            acp_list: list[dict[str, Any]] = []
+            try:
+                idle_w = next((w for w in bridge._alive_workers() if w.is_idle()), None)
+                if idle_w is not None:
+                    acp_list = idle_w.rpc("session/list", {"cwd": cwd}, timeout=8.0).get("sessions") or []
+            except Exception:
+                acp_list = []
+            return bridge.sessions_store.list_tree(
+                acp_list,
+                include_archived=include_archived,
+                include_subagents=include_subagents,
+                query=query,
+                default_cwd=cwd,
+                cat_rooms=bridge.personas.get_cat_rooms(),
+                analytics=bridge.analytics,
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="sessions-tree") as pool:
+            f_agy = pool.submit(_load_agy_tree)
+            f_claude = pool.submit(
+                bridge.claude_code.list_tree,
+                sessions_store=bridge.sessions_store,
+                include_archived=include_archived,
+                query=query,
+            )
+            f_local = pool.submit(bridge.local_llm.list_sessions, query=query)
+            f_rooms = pool.submit(bridge.chatrooms.list_rooms, query=query)
+
+            tree = f_agy.result()
+            local_rooms = f_local.result()
+            claude_tree = f_claude.result()
+            chatrooms_data = f_rooms.result()
+
+        tree["localRooms"] = bridge.sessions_store.apply_custom_order("local", local_rooms, "sessionId")
         tree["localProvider"] = bridge.local_llm.get_cached_status()
-        tree["claudeTree"] = bridge.claude_code.list_tree(
-            sessions_store=bridge.sessions_store,
-            include_archived=_qbool(qs, "archived"),
-            query=query,
-        )
-        tree["claudeRooms"] = tree["claudeTree"].get("sessions") or []
+        tree["claudeTree"] = claude_tree
+        tree["claudeRooms"] = claude_tree.get("sessions") or []
         tree["claudeProvider"] = bridge.claude_code.get_cached_status()
-        tree["chatrooms"] = bridge.chatrooms.list_rooms(query=query)
+        tree["chatrooms"] = chatrooms_data
         return tree
 
     get_json_routes: dict[str, Callable[[dict[str, list[str]]], Any]] = {
