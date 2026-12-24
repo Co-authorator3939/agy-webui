@@ -4773,30 +4773,41 @@ $("input").addEventListener("keydown", (e) => {
   }
 });
 
+function tryEnterBangModeFromInput() {
+  if (state.bangMode) return false;
+  const ed = $("input");
+  const hasRichChild = ed && ed.querySelector("img, .rich-att-chip, .rich-quote-chip, .rich-paste-chip, .rich-file-chip");
+  if (!ed || hasRichChild) return false;
+  const raw = (ed.textContent || "").replace(/\u200B/g, "");
+  if (!raw.startsWith("!")) return false;
+  const rest = raw.slice(1);
+  ed.textContent = rest;
+  syncRichEmpty();
+  if (rest) {
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(ed);
+    range.collapse(false);
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
+  setBangMode(true);
+  return true;
+}
+
 $("input").addEventListener("input", (e) => {
   syncRichEmpty();
-  if (!e.isComposing && !state.bangMode) {
-    const ed = $("input");
-    const hasRichChild = ed && ed.querySelector("img, .rich-att-chip, .rich-quote-chip, .rich-paste-chip, .rich-file-chip");
-    if (ed && !hasRichChild) {
-      const raw = (ed.textContent || "").replace(/\u200B/g, "");
-      if (raw.startsWith("!")) {
-        const rest = raw.slice(1);
-        ed.textContent = rest;
-        syncRichEmpty();
-        if (rest) {
-          const sel = window.getSelection();
-          const range = document.createRange();
-          range.selectNodeContents(ed);
-          range.collapse(false);
-          sel?.removeAllRanges();
-          sel?.addRange(range);
-        }
-        setBangMode(true);
-      }
-    }
+  if (!e.isComposing) {
+    tryEnterBangModeFromInput();
   }
   saveRichCaret();
+});
+$("input").addEventListener("compositionend", () => {
+  queueMicrotask(() => {
+    syncRichEmpty();
+    tryEnterBangModeFromInput();
+    saveRichCaret();
+  });
 });
 $("input").addEventListener("keyup", saveRichCaret);
 $("input").addEventListener("mouseup", saveRichCaret);
