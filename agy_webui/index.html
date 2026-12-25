@@ -2244,7 +2244,7 @@ function setBusy(v) {
   const claudeMode = isClaudeSession(state.sessionId);
   $("sendBtn").textContent = v ? "📥 排隊送出" : "送出";
   $("sendBtn").disabled = false;
-  $("interruptBtn").style.display = v && !localMode && !claudeMode ? "block" : "none";
+  $("interruptBtn").style.display = v && !localMode ? "block" : "none";
   $("stopBtn").style.display = v ? "block" : "none";
   $("compactBtn").disabled = v || !state.sessionId || claudeMode;
   renderCompactPopover(state.lastContext);
@@ -3597,7 +3597,7 @@ function renderQueueBar() {
     chip.className = "queue-chip" + (item.mode === "interrupt" ? " interrupt" : "");
     const isGlobal = item.mode === "global_wait";
     const tag = item.mode === "interrupt" ? "⚡ 優先插話" : isGlobal ? "⏳ 全站排隊（等併發空位）" : "📥 排隊中";
-    const canPromote = item.mode !== "interrupt" && !isGlobal && !isLocalSession(state.sessionId) && !isClaudeSession(state.sessionId);
+    const canPromote = item.mode !== "interrupt" && !isGlobal && !isLocalSession(state.sessionId);
     chip.innerHTML = `
       <span class="queue-text"><strong>${tag}</strong>：${escapeHtml(item.preview || "")}</span>
       <div class="queue-btns">
