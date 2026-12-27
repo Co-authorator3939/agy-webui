@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import itertools
 import json
+import locale
 import math
 import os
 import queue
@@ -3156,6 +3157,30 @@ def _bang_exec_allowed() -> bool:
     return os.environ.get("AGY_ALLOW_BANG_EXEC", "").strip() == "1"
 
 
+def _decode_shell_output(raw: bytes | str | None) -> str:
+    """Decode subprocess output bytes: try strict UTF-8 first, then Windows OEM / system encoding."""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    candidates: list[str] = []
+    if os.name == "nt":
+        candidates.append("oem")
+    pref = locale.getpreferredencoding(False) or ""
+    if pref and pref.lower() not in ("utf-8", "utf8"):
+        candidates.append(pref)
+    for enc in candidates:
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _exec_bang_command(
     command: str,
     cwd: str,
@@ -3215,9 +3240,6 @@ def _exec_bang_command(
     run_kw: dict[str, Any] = {
         "cwd": str(work_dir),
         "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
         "timeout": clamped_timeout,
         "env": build_safe_child_env(allow_agy=False, allow_gemini=False, allow_google=False, allow_anthropic=False),
     }
@@ -3228,8 +3250,8 @@ def _exec_bang_command(
     try:
         proc = subprocess.run(argv, **run_kw)
         dur_ms = int((time.perf_counter() - t0) * 1000)
-        raw_out = proc.stdout or ""
-        raw_err = proc.stderr or ""
+        raw_out = _decode_shell_output(proc.stdout)
+        raw_err = _decode_shell_output(proc.stderr)
         truncated = len(raw_out) > max_out or len(raw_err) > max_out
         return (
             {
@@ -3247,8 +3269,8 @@ def _exec_bang_command(
         )
     except subprocess.TimeoutExpired as te:
         dur_ms = int((time.perf_counter() - t0) * 1000)
-        raw_out = te.stdout.decode("utf-8", errors="replace") if isinstance(te.stdout, bytes) else str(te.stdout or "")
-        raw_err = te.stderr.decode("utf-8", errors="replace") if isinstance(te.stderr, bytes) else str(te.stderr or "")
+        raw_out = _decode_shell_output(te.stdout)
+        raw_err = _decode_shell_output(te.stderr)
         return (
             {
                 "ok": True,
