@@ -1,0 +1,147 @@
+/* Familiar AGY workbench, with one conversation surface for every engine. */
+:root {
+  --bg:#0f1217; --panel:#161a22; --panel-2:#1e2430;
+  --border:#293242; --border-strong:#374457; --muted:#acb9cc; --dim:#8fa1b8;
+  --sb-w:344px; --accent-soft:#173837; --accent:#80ddd0; --blue:#246de9;
+}
+#engineTabs { display:flex; gap:3px; border-radius:10px; background:#161b23; margin:11px 11px 2px; padding:4px; border:1px solid var(--border) }
+#engineTabs button { flex:1; border:0; padding:8px; border-radius:6px; font-weight:650; color:#d9e5f2; background:transparent; cursor:pointer }
+#engineTabs button.selected { background:#a6e5dd; color:#0d2431 }
+#engineTabs button:not(.selected):hover { background:#293243 }
+.sidebar,.quota-card { background:#11151b }
+.sb-top { gap:8px; padding:8px 12px 5px }
+#deskTitle { flex:1; font-size:15px }
+#deskState { color:#86dfad; border-color:#22503d; background:#122e25 }
+.cwd-caption { display:flex; align-items:center; justify-content:space-between; padding:0 12px 4px; color:var(--muted); font-size:12px }
+#privacyBtn { height:21px; padding:0 6px; color:#a9d6f5 }
+#chatCwdBtn { margin:0 12px 5px; width:calc(100% - 24px); text-align:left; background:#1e2430; border:1px solid var(--border); border-radius:7px; padding:7px 9px; color:#d9e5f2; font-size:12px }
+.sb-actions { padding-bottom:6px }
+.sb-actions .btn { height:31px }
+#newChatBtn { flex:2 }
+#newWsBtn { flex:1 }
+.local-shortcut { margin:0 12px 10px; background:#153534; color:#a7eee1; border-color:#1d8074; min-height:28px }
+.sb-search-wrap .input,.prompt-input.rich-input { background:#1d2430 }
+.ws-group-body { padding:0; gap:5px }
+.ws-group-head { background:#1a202a; margin:6px 0; font-weight:600 }
+.sess-card { background:#1d2430; border-color:#2a3445; padding:8px 26px 8px 9px; gap:5px }
+.sess-card.active { background:#17283e; border-color:#429bef }
+.sess-card .sess-dot { background:var(--model-color); box-shadow:0 0 6px color-mix(in srgb,var(--model-color) 45%,transparent) }
+.sess-dot.busy { outline:1px solid #fbbf24; outline-offset:2px }
+.sess-meta { gap:6px; padding-left:0 }
+.sess-meta span:first-child { flex-shrink:0 }
+.sess-meta span:last-child { color:var(--model-color); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.sess-menu-btn { opacity:.85 }
+.quota-card { border-radius:8px; background:#161b24; margin-top:4px }
+.quota-fill { background:#42b955 }
+.quota-fill.low { background:#f46464 }
+.quota-fill.warn { background:#f4ad42 }
+.topbar,.composer { background:#161b23 }
+.tb-row { padding:8px 14px; flex-wrap:wrap; gap:6px }
+.tb-right { flex-wrap:wrap; max-width:100% }
+.tb-left { flex:1; min-width:120px }
+.tb-title { font-size:13px }
+.control-strip { padding:6px 14px; gap:6px }
+.stat-chip,.cfg-select { background:#1d2430; font-family:var(--font); font-size:12px }
+.stat-chip { padding:4px 9px; border-radius:14px }
+#compactBtn { background:#122e28; color:#94e7c9; border-color:#247454 }
+#askLocal,#localSettings { color:#93e8fa; border-color:#2a687a }
+.msg,.composer-bar { max-width:1060px }
+.msg.assistant .msg-bubble { background:#171c24; border-color:#2b3647; width:100%; border-radius:13px }
+.msg.user .msg-bubble { background:#1e3550 }
+.msg .msg-bubble { font-size:14px }
+.msg-meta { color:#a9cef3; font-weight:600 }
+.messages { gap:12px; padding-inline:clamp(14px,3vw,52px) }
+.composer { padding:10px max(16px,calc((100% - 1060px)/2)) 12px }
+.prompt-input.rich-input { height:var(--composer-h,68px) }
+#enterMode { vertical-align:middle }
+#sendBtn { min-width:92px }
+.day-dialog,.explain-panel,.emoji-menu { color:var(--text); background:#191f29; border:1px solid #3b4a61; border-radius:13px; padding:0; box-shadow:0 15px 60px #0008 }
+.day-dialog { width:min(430px,92vw); font-size:14px; line-height:1.6 }
+.day-dialog::backdrop { background:#06090d99 }
+.day-dialog .input { margin-top:4px }
+.day-dialog .modal-foot { padding:12px 0 0; flex-wrap:wrap }
+.notice { color:#ffd891 }
+.emoji-menu { inset:auto; margin:0; width:248px; padding:8px }
+.emoji-menu button { font-size:22px; width:38px; height:38px; border:none; background:none; border-radius:6px; cursor:pointer }
+.emoji-menu button:hover { background:#314461 }
+.explain-panel { position:fixed; z-index:80; left:52vw; top:15vh; width:min(440px,94vw); height:min(450px,80vh); min-height:235px; min-width:min(315px,90vw); max-width:98vw; max-height:96vh; overflow:hidden; resize:both; display:flex; flex-direction:column }
+.explain-panel .modal-head { cursor:move; user-select:none; touch-action:none; color:#8decdb }
+.explain-panel .md-body { flex:1; min-height:0; overflow:auto; padding:14px; word-break:break-word }
+.explain-panel .input { margin:0 12px; width:calc(100% - 24px); resize:none; height:74px; padding:10px; font:inherit }
+.explain-panel footer { display:flex; align-items:center; gap:6px; padding:10px 14px; font-size:12px; color:var(--muted) }
+.explain-panel footer span { flex:1 }
+/* Light privacy mode: mask ONLY OS filesystem paths & account email; keep titles/menus usable */
+.private .empty-path code { font-size:0 !important; user-select:none }
+.private .empty-path code::after { content:"••••••••••••••••••••••••"; font-size:12px }
+.private :is(#chatCwdBtn,.crumb-root) { font-size:0 !important; pointer-events:none; user-select:none }
+.private #chatCwdBtn::after { content:"••••••••••••••••••••••••••••"; font-size:12px; letter-spacing:1px }
+.private .crumb-root::after { content:"••••••••"; font-size:11.5px }
+.private #privacyBtn { background:#153e38; color:#adf3d7; border-color:#247466 }
+#privacyScreen { inset:0; border:0; background:#12171e; padding:0; }
+#privacyScreen::backdrop { background:#12171e }
+@media(max-height:740px) { .quota-body { gap:4px; font-size:11.5px } }
+@media(max-width:1220px) {
+  .shell.ws-open { grid-template-columns:var(--sb-w) minmax(0,1fr) }
+  .ws-pane { position:fixed; right:0; top:0; width:min(98vw,var(--ws-w)); z-index:40; box-shadow:-6px 0 30px #0005 }
+}
+
+.cwd-caption { gap:5px; flex-wrap:wrap }
+#screenBtn { margin-left:auto; font-size:11px; height:21px; color:var(--muted) }
+#privacyBtn[aria-pressed=true] { color:#9af0d6 }
+.prompt-input.rich-input:has(.inline-img-chip) { min-height:86px }
+.composer-right { gap:12px }
+.composer-right button { min-height:33px; font-size:13px }
+#queueBanner:not(.hidden) { border-left:3px solid #579fee; margin-bottom:10px }
+#accountBtn[hidden] { display:none }
+#accountBtn { background:#1c3449; color:#bcdeff; border-color:#30577b }
+.composer-left .hint { color:var(--muted) }
+#attachCfgBtn { color:#b1dcff; background:#1c293b }
+.cfg-select[data-access] {color:#a4e7ff; border-color:#39779c; max-width:205px}
+.cfg-select[data-agy-mode] { max-width:min(225px,100%) }
+.cfg-select[data-access="full"] {color:#ffd276; border-color:#dba037; background:#37290f}
+.cfg-select[data-access="read"] {color:#9aebc0; border-color:#41775c}
+#permissionBanner {border-color:#80602b; background:#2a241a; color:#ffda8e; gap:12px; padding:10px 12px}
+.review-text {flex:1 1 280px; min-width:0; line-height:1.55; font-size:13px; overflow-wrap:anywhere; max-height:22vh; overflow:auto}
+.review-help {color:#a9e7de}
+.review-reason {color:#f7e3c0}
+.review-text summary {cursor:pointer; color:#bad6ff; width:fit-content}
+.review-text pre {white-space:pre-wrap; font-size:12px; color:#f3f6fc; margin:5px 0}
+.private .review-text :is(details,.review-reason) {display:none}
+.tool-group > summary {color:#cae2ff}
+.tool-group.tool-errors > summary {color:#ffcf83}
+.tool-list {padding:7px; display:grid; gap:5px; max-height:36vh; overflow:auto; grid-template-columns:minmax(0,1fr)}
+.live-tools:empty {display:none}
+
+/* Sidebar quota summary stays visible with the detailed countdown folded. */
+.quota-card { padding:8px 9px; max-height:46vh; overflow:auto; flex-shrink:0; scrollbar-width:thin }
+.quota-head { margin-bottom:5px }
+#quotaPlan[hidden], #quotaPanel[hidden], #quotaDetails[hidden] { display:none }
+#quotaToggle { width:100%; display:flex; align-items:center; justify-content:space-between;
+  font-size:11.5px; color:var(--muted); padding:3px 0 5px; border:0; background:none; cursor:pointer }
+#quotaToggle:hover { color:#93c5fd }
+.quota-body { gap:5px; font-size:11.5px }
+.quota-card .quota-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px }
+.quota-card .quota-cell { min-width:0; padding:4px 6px; gap:3px; border-radius:6px; background:#192231 }
+.quota-cell.low { border-color:#a63844; background:#2a1923 }
+.quota-cell-head { gap:2px; flex-wrap:wrap; font-variant-numeric:tabular-nums }
+.quota-cell-head span { margin-left:auto }
+.quota-mini-bars { display:flex; gap:3px }
+.quota-mini-bars .quota-track { height:3px; flex:1 }
+.quota-group { margin-top:6px; border-top:1px dashed var(--border); padding-top:5px }
+.quota-group strong { color:#e2e8f0 }
+.quota-group .quota-bar-row { gap:1px; margin-top:3px }
+.quota-group .quota-track { height:4px }
+.quota-group .quota-bar-lbl { font-variant-numeric:tabular-nums; line-height:1.35 }
+.quota-foot { display:flex; align-items:center; justify-content:space-between; font-size:11px; flex-wrap:wrap; gap:3px }
+.quota-foot button.btn.sm { font-size:11px; padding:2px 5px; color:#9bdbff }
+.quota-foot .stale { color:#fbbf24 }
+@media(max-height:620px) { .quota-card { max-height:32vh } }
+
+.quota-card { container-type:inline-size }
+@container (max-width:245px) {
+  .quota-head { flex-wrap:wrap; gap:3px }
+  .quota-user { flex-basis:100% }
+  .quota-head-right { flex-wrap:wrap; width:100%; justify-content:space-between }
+  .quota-cell-head { flex-direction:column; align-items:flex-start }
+  .quota-cell-head span { margin-left:0 }
+}

@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>隔離預覽</title>
+<script>
+  // The browser and the response CSP both sandbox this frame without allow-same-origin.
+  if (parent !== window) {
+    const receive = event => {
+      if (event.source !== parent || typeof event.data !== "string") return;
+      window.removeEventListener("message", receive);
+      document.open();
+      document.write(event.data);
+      document.close();
+    };
+    window.addEventListener("message", receive);
+  }
+</script>

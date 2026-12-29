@@ -1,0 +1,32 @@
+  await until("document.getElementById('analyticsBtn')?.onclick");
+  await run("document.getElementById('analyticsBtn').click()");
+  await until("document.querySelectorAll('.atlas .ins-heat i').length===168");
+  async function shot(name,width,height,where){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:width<500});
+    await run("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+    await run(where?"document.querySelector('#at-"+where+"').scrollIntoView()":"document.querySelector('.atlas section').scrollTop=0");
+    const overflow=await run("[...document.querySelectorAll('.atlas,.atlas section,.atlas .at-box')].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>n.id||n.className)");
+    writeFileSync(screenshot+name+".png",Buffer.from((await call("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    if(overflow.length)throw Error(name+" overflow "+overflow);
+  }
+  await shot("dashboard",1500,1040);
+  await shot("models",1500,1130,"models");
+  await run("document.querySelector('#at-models .at-choices button:nth-child(2)').click();document.querySelector('#at-models details').open=true");
+  await until("document.querySelector('#at-models details table')");
+  await run("document.querySelector('#at-models .at-choices button').click()");
+  await shot("charts",1500,1010,"trend");
+  await shot("phone",390,844);
+  await shot("phone-charts",390,844,"trend");
+  await run("document.querySelector('#at-sessions tbody tr').click()");
+  await until("document.querySelector('.at-pop .at-record')");
+  await run("document.querySelector('.at-pop').close();document.querySelector('#at-tools button').click()");
+  await until("document.querySelector('.at-pop .at-record')");
+  await run("document.querySelector('.at-pop').close();document.querySelector('#at-ledger tbody tr').click()");
+  await until("document.querySelector('.atlas section').scrollTop===0");
+  await run("const chooseAtlas=(sel,x)=>{const s=document.querySelector(sel);s.value=x;s.onchange()};chooseAtlas('.atlas select[aria-label=引擎]','codex')");
+  await until("document.querySelectorAll('#at-models tbody tr').length===1 && document.querySelector('#at-models').innerText.includes('gpt-6.3')");
+  await run("document.querySelector('#at-models tbody tr').click()");
+  await until("document.querySelector('.at-pop .at-record')");
+  await run("document.querySelector('.at-pop').close();chooseAtlas('.atlas select[aria-label=引擎]','agy');document.querySelector('.atlas header button').click()");
+  await until("document.querySelector('dialog.insights[open] .ins-controls select:nth-child(2)')?.value==='ledger-agy'");
+  console.log("PASS desktop mobile, model, session, reset, tool details and separate ledger");

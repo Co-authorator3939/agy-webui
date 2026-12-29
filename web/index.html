@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="agy-csrf" content="__CSRF_TOKEN__" />
+  <title>AGY Workspace v0.15.0</title>
+  <link rel="stylesheet" href="/web/vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="/web/app.css?v=9" />
+  <link rel="stylesheet" href="/web/daily.css?v=9" />
+  <link rel="stylesheet" href="/web/monitor.css?v=9" />
+  <link rel="stylesheet" href="/web/ux.css?v=19" />
+  <script src="/web/js/boot.js"></script>
+  <link rel="stylesheet" href="/web/insights.css" />
+  <link rel="stylesheet" href="/web/atlas.css" />
+  <link rel="stylesheet" href="/web/briefings.css" />
+</head>
+<body>
+  <div id="shell" class="shell">
+    <!-- Left Sidebar: Workspaces & Unified Sessions -->
+    <aside class="sidebar" id="sidebar">
+      <div id="sbResizer" class="sb-resizer" title="左右拖曳調整側邊欄寬度"></div>
+      <nav id="engineTabs" aria-label="篩選對話">
+        <button data-filter="" class="selected">全部</button><button data-filter="agy">AGY</button>
+        <button data-filter="codex">Codex</button><button data-filter="strata">本地</button>
+      </nav>
+      <div class="sb-top">
+        <strong id="deskTitle">⚡ AGY 工作台</strong>
+        <span class="pill" id="deskState">待命中</span>
+        <button id="refreshBtn" class="icon-btn" type="button" title="重新整理清單">↻</button>
+      </div>
+      <div class="cwd-caption">工作區路徑 <button id="screenBtn" type="button" class="btn sm" title="遮住整個工作台，不停止執行">遮住全畫面</button><button id="privacyBtn" type="button" class="btn sm">👁 隱藏</button></div>
+      <button id="chatCwdBtn" class="tb-cwd" type="button" title="展開對話工作區">--</button>
+      <div class="sb-actions">
+        <button id="newChatBtn" class="btn primary full" type="button">+ 開新對話</button>
+        <button id="newWsBtn" class="btn full" type="button">+ 新工作區</button>
+      </div>
+
+      <button id="newLocal" class="btn local-shortcut">🏠 本地模型</button>
+      <div class="sb-search-wrap">
+        <input id="searchInput" class="input" type="search" placeholder="🔍 搜尋工作區或對話..." />
+      </div>
+
+      <div class="library-tools">
+        <select id="libraryFilter" class="input" aria-label="篩選分類或封存對話"></select>
+        <button type="button" id="skillBtn" class="btn sm">Skills</button>
+      </div>
+      <div id="wsTree" class="sb-list"></div>
+
+      <!-- Dynamic Bottom-Left Account & Quota Card -->
+      <div id="quotaCard" class="quota-card">
+        <div class="quota-head">
+          <div class="quota-user">
+            <span id="quotaAccount" class="quota-email">載入中...</span>
+            <button id="quotaMaskBtn" class="mini-icon-btn" type="button" title="隱藏/顯示帳號信箱">&#128065;</button>
+          </div>
+          <div class="quota-head-right">
+            <button id="accountBtn" class="btn sm" type="button">帳號登入／更換</button>
+            <span id="quotaPlan" class="pill">--</span>
+            <button id="quotaRefreshBtn" class="mini-icon-btn" type="button" title="重新整理額度">&#8635;</button>
+          </div>
+        </div>
+        <section id="quotaPanel" hidden>
+          <button id="quotaToggle" type="button" aria-controls="quotaDetails" aria-expanded="true">
+            <span id="quotaTitle"></span><span id="quotaArrow"></span>
+          </button>
+          <div id="quotaSummary" class="quota-grid"></div>
+        </section>
+        <div id="quotaBody" class="quota-body"></div>
+      </div>
+    </aside>
+
+    <button type="button" id="dismissChats" aria-label="關閉對話清單" hidden></button>
+    <!-- Center: Unified Chat Workspace (Extensible View Host) -->
+    <main class="main" id="viewHost">
+      <header class="topbar">
+        <div class="tb-row">
+          <button id="mobileChats" class="btn mobile-only" type="button" aria-controls="sidebar" aria-expanded="false">☰ 對話</button>
+          <div class="tb-left">
+            <span id="chatEngineBadge" class="engine-badge agy">AGY</span>
+            <div class="tb-titles">
+              <div id="chatTitle" class="tb-title">選擇或開啟一個對話</div>
+
+            </div>
+          </div>
+          <button id="mobileTools" class="btn mobile-only" type="button" aria-controls="mobileActions controlStrip" aria-expanded="false">工具 ▾</button>
+          <div class="tb-right" id="mobileActions">
+            <nav id="topNav" class="top-nav"><button class="btn sm" id="analyticsBtn">📊 數據星象</button><button class="btn sm" id="overview">即時監控</button></nav>
+            <button class="btn sm" id="askLocal">✨ 隨堂解惑</button>
+            <button id="toggleWsBtn" class="btn" type="button" title="展開/收合右側工作區面板">&#128194; 工作區</button>
+          </div>
+        </div>
+        <div id="controlStrip" class="control-strip">
+          <div id="configBar" class="config-bar"></div>
+          <button class="btn sm hidden" id="localSettings" title="調整溫度、Top P 與回覆上限">⚙ 溫度與取樣</button>
+          <button class="btn sm" id="activityBtn" data-panel="jobs">⚡ 併發</button>
+          <div id="statsBar" class="stats-bar"></div>
+          <div class="control-actions">
+            <button id="compactBtn" class="btn sm hidden" type="button" aria-label="壓縮當前對話上下文" aria-controls="monitors">🗜 /compact</button>
+          </div>
+        </div>
+        <aside id="monitors" aria-label="對話與工作台用量" hidden></aside>
+      </header>
+
+      <section id="messages" class="messages">
+        <div class="empty-state">
+          <div class="empty-icon">&#10024;</div>
+          <h2>乾淨統一的工作區</h2>
+          <p>左側選擇任一工作區與對話（AGY / Codex / Strata 統一介面），或點「+ 開新對話」開始。</p>
+          <div class="empty-actions">
+            <button id="emptyNewChatBtn" class="btn primary" type="button">+ 開新對話</button>
+            <button id="emptyNewWsBtn" class="btn" type="button">+ 建立獨立工作區</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="composer" id="composer">
+        <div id="composerResizer" class="h-resizer" title="上下拖曳調整輸入區高度"></div>
+        <div id="permissionBanner" class="queue-banner hidden" role="status"></div>
+        <div id="queueBanner" role="status" class="queue-banner hidden"></div>
+        <small id="visionSummary" hidden title="Codex 依 GPT-6 Astra original 尺寸估算圖片用量。實際用量依模型及服務回報為準，未計文字及後續讀檔。"></small>
+        <section id="cardShelf" hidden aria-label="跨對話暫存區">
+          <div class="shelf-head">
+            <strong>暫存區 <span id="shelfCount">0</span></strong>
+            <span>切換對話會保留，重新整理會清空。取回後再按送出。</span>
+            <button type="button" id="shelfStore" class="btn sm" title="只移動卡片，文字留在草稿">全部暫存</button>
+            <button type="button" id="shelfTake" class="btn sm">全部取回</button>
+            <button type="button" id="shelfTarget" class="btn sm">移至其他對話</button>
+            <button type="button" id="shelfClose" class="btn sm">收合</button>
+          </div>
+          <div id="shelfItems" class="prompt-input" aria-label="暫存卡片"></div>
+        </section>
+        <div id="promptInput" class="prompt-input rich-input" contenteditable="true" data-placeholder="輸入訊息...（Enter 換行，Ctrl + Enter 送出；可貼圖或拖入 PDF、圖片或其他檔案）"></div>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button id="emojiBtn" type="button" class="btn sm">😊 表情</button>
+            <button type="button" id="shelfToggle" class="btn sm" aria-expanded="false" aria-controls="cardShelf" title="暫放卡片，切換對話後可取回">暫存區</button>
+            <button id="btwBtn" type="button" class="btn sm" title="獨立提問，不加入主對話">💬 /btw</button>
+            <label class="btn ghost file-btn" title="小圖與短文字直接送出，PDF 可選頁。桌面 AGY / Codex 可將原檔存到工作區，單檔上限 500 MiB">
+              📎 選檔案 / 圖片
+              <input id="fileInput" type="file" multiple hidden />
+            </label>
+            <label class="hint" id="telemetryWrap" title="送出前加入台北時間、最近上下文與額度快照。只附到 Codex 一般訊息，不影響 /compact。"><input type="checkbox" id="telemetry" checked /> 📊 附帶額度與上下文</label>
+            <label class="hint"><input type="checkbox" id="enterMode" checked /> Enter 鍵換行</label>
+            <button id="attachCfgBtn" class="btn sm hidden" type="button" title="連線 CLI 載入完整模型與權限選單">⚙ 載入模型與權限</button>
+          </div>
+          <div class="composer-right">
+            <button id="sendBtn" class="btn primary" type="button">送出</button>
+            <button id="queueBtn" class="btn primary hidden" type="button" title="等這輪說完自動接著送出">排隊送出</button>
+            <button id="interruptBtn" class="btn warn hidden" type="button" title="先請求停止，收到終態後優先送出">&#9889; 強制插話</button>
+            <button id="stopBtn" class="btn danger hidden" type="button" title="保留排隊訊息，本輪結束後繼續送出">⏹ 僅停止</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right Docked Workspace Pane -->
+    <aside id="wsPane" class="ws-pane">
+      <div id="wsResizer" class="ws-resizer" title="左右拖曳調整寬度"></div>
+      <div class="ws-head">
+        <div class="ws-head-title">&#128194; 工作區檔案</div>
+        <div class="ws-head-btns">
+          <button id="wsRefreshBtn" class="icon-btn" type="button" title="重新整理清單">&#8635;</button>
+          <button id="wsCloseBtn" class="icon-btn" type="button" title="收合工作區">&times;</button>
+        </div>
+      </div>
+
+      <div class="ws-action-row">
+        <button id="wsNewFileBtn" class="btn sm" type="button">+ 新檔案</button>
+        <button id="wsNewDirBtn" class="btn sm" type="button">+ 新資料夾</button>
+        <button id="wsExplorerBtn" class="btn sm" type="button">開啟資料夾</button>
+      </div>
+
+      <div id="wsRulesBar" class="ws-rules-bar"></div>
+      <div class="ws-search-row">
+        <input id="wsSearchInput" class="input" type="search" placeholder="🔍 搜尋檔名..." />
+      </div>
+      <div id="wsBreadcrumb" class="ws-crumb"></div>
+      <div id="wsFileList" class="ws-file-list"></div>
+
+      <div id="wsEditor" class="ws-editor hidden">
+        <div id="wsEditorResizer" class="h-resizer" title="上下拖曳調整預覽與檔案樹高度"></div>
+        <div class="ws-editor-head">
+          <span id="wsEditorName" class="ws-editor-name">檔案</span>
+          <div class="ws-editor-btns">
+            <button id="wsModeToggleBtn" class="btn sm" type="button">編輯</button>
+            <button id="wsInsertBtn" class="btn sm" type="button">插入</button>
+            <button id="wsAskStrataBtn" class="btn sm accent" type="button">&#10024; 解惑</button>
+            <button id="wsSaveBtn" class="btn sm primary hidden" type="button">儲存</button>
+            <button id="wsEditorCloseBtn" class="icon-btn" type="button">&times;</button>
+          </div>
+        </div>
+        <div id="wsPreviewView" class="ws-preview-view md-body"></div>
+        <textarea id="wsEditorArea" class="ws-editor-area hidden" spellcheck="false"></textarea>
+        <div id="wsEditorStatus" class="ws-editor-status"></div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="modalRoot"></div>
+  <dialog id="privacyScreen"><button class="btn" type="button">👁 顯示工作台</button></dialog>
+  <script type="module" src="/web/js/main.js?v=phaseB1"></script>
+</body>
+</html>

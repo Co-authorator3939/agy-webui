@@ -1,93 +1,109 @@
-# AGY WebUI v0.14.2（純淨可攜版）
+# AGY WebUI 0.15.0
 
-[English](./README.md) · **繁體中文**
+**從 0.14.x 升級前請先備份。** 請在新目錄安裝並按照[升級指南](UPGRADE_V014.md)匯入。舊程式保留在 [0.14 分支](https://github.com/saltfish-OuO/agy-webui/tree/release/v0.14)。
 
-**零外部依賴、本機優先的 Antigravity CLI (`agy`) 瀏覽器工作台** — 支援 **三引擎混合路由（`ACP` × `Gemini REST API` × `本地 OpenAI 模型`）**、三層星雲記憶＋AutoDream、免隧道 Discord 遙控、Reddit／多源情報雷達與靜默無痕讀頁、互動沙盒 Canvas 抽屜，以及 0 探針快取命中／冷啟動告警。
+[English](README.md) · [操作指南](DAILY_GUIDE.md) · [升級與回復](UPGRADE_V014.md)
 
-<p align="center">
-  <img src="./docs/screenshots/workbench.png" alt="AGY WebUI 主工作台" width="96%" />
-</p>
+在瀏覽器中使用本機的 AGY、Codex CLI 或相容 OpenAI 介面的本地模型。支援聊天、圖文附件、工作區、排隊與插話、用量分析、提醒、早報和社群雷達。介面為繁體中文。
 
-<details>
-<summary><strong>更多實機截圖：模組設定中心 ＆ 額度與用量分析面板</strong></summary>
-<br/>
-<p align="center">
-  <img src="./docs/screenshots/settings.png" alt="AGY WebUI 模組設定中心與外部依賴偵測" width="48%" />
-  <img src="./docs/screenshots/analytics.png" alt="AGY WebUI 額度與用量分析中心" width="48%" />
-</p>
-</details>
+**安裝提醒**　請解壓到新目錄，先讀[變更紀錄](CHANGELOG.md)和[隱私說明](SECURITY.md)。桌面版可查看 AGY 子代理步驟、封存與分類對話、把訊息釘選成 Markdown、瀏覽本機技能及跨對話移動草稿卡片。重整分頁會清空暫存區。
 
-- **封裝時間**：`2026-12-16 19:06:11`
-- **架構特性**：零外部依賴（純 Python 3.10+ 標準函式庫 + 原生 HTML/CSS/JS），已通過自動化隱私洩漏門禁與回歸快篩。
-- **⚡ 給已裝前版的朋友（智慧差分升級）**：本版共更新 **3 個核心檔**（其餘核心檔 100% 相同）。直接把本資料夾交給你的 Agent，照 [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) 的「方式 A」跑 1 行指令即可自動分辨哪些檔未魔改可直接覆蓋、哪些檔有自訂需精準合併！
+**隱私變更**　聯網查證須確認。從清單移除對話會清除這串已存的釘選原文，請先下載或改用封存。轉發檔改放 Git 忽略的附件目錄。舊版副本請另行檢查。跨機傳送模型金鑰須使用 HTTPS。
+
+**Codex 帳號。** 桌面側欄會查詢 CLI 登入信箱與額度。分享畫面前可按眼睛遮住信箱與工作區路徑。切換帳號後請按 ↻ 核對，等任務結束後重啟工作台，避免既有程序沿用舊登入。[操作說明](DAILY_GUIDE.md)
+
+**保留原本的 0.14。** 新版獨立解壓，仍會沿用目前使用者的 CLI 帳號和原生對話。請勿同時用兩版操作同一串對話，或啟用重複的排程。建議先用空白工作區建立測試對話。
+
+## Windows 第一次使用
+
+1. 安裝 Python 3.10 以上，建議 3.12。準備至少一個已登入的 `agy` 或 `codex` 命令，或一個本地模型服務。這些工具需另行安裝。只看介面可以先跳過引擎設定。
+2. 解壓到有寫入權限的獨立資料夾。新安裝請備份程式目錄內的 `data` 和 `workspaces`。曾使用第一版預覽時，請一併備份程式目錄旁原有的 `workspaces`。舊版使用者可先按[升級說明](UPGRADE_V014.md)預覽可匯入項目。
+3. 雙擊 `start_webui.bat`，保留終端機視窗。若未自動開啟，造訪 [本機工作台](http://127.0.0.1:7865/)。若連接埠被占用，可在解壓目錄執行 `.\start_webui.bat --port 17865`。
+4. 在「設定」確認系統找到對應的 CLI，或填入本地服務的 API 位址（含 /v1）。點「開新對話」，先以預設權限傳送測試訊息。雲端對話會使用該服務的帳號額度。
+5. 結束工作前先確認佇列已清空，再回到終端機按 Ctrl+C。關閉瀏覽器不會停止後端或排程。
+
+## 選擇引擎
+
+桌面工作台只用 Python 標準函式庫，前端資源已內附。啟動工作台不需要 pip、Node.js 或 npm。手機配對和各引擎另有需求。
+
+- 使用 [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) 或 [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) 時，依官方步驟安裝及登入，重開終端機，執行 `agy --version` 或 `codex --version`。確認有版本號後再啟動工作台。
+- 沒裝 CLI 也能聊天。先啟動已載入模型的本機服務，在「設定」填寫相容 API 位址，例如 Ollama 的 `http://127.0.0.1:11434/v1` 或 LM Studio 的 `http://127.0.0.1:1234/v1`，按「連線並儲存」。首次請用 Thinking 的 Default 測試。
+- 本地模型僅接受本機或私人區網，直連且不跟隨重新導向。更換服務前先清空佇列，既有對話後續會把部分歷史傳給新服務。預設略過工作區規則。思考檔位、金鑰和代理見[操作指南](DAILY_GUIDE.md)。
+
+若 Windows 選錯 Python，可在 PowerShell 設定 `$env:AGY_PYTHON = "C:\Python312\python.exe"`，請換成實際路徑。Linux 或 macOS 可嘗試 `sh start_webui.sh`，完整桌面整合尚待驗證。
 
 
-> **Antigravity ToS 合規與開源透明聲明**
-> - **單人本機自用**：本工具僅於本機 `127.0.0.1` 呼叫你自行安裝登入的官方 `agy` CLI（`agy acp`），**絕不觸碰、擷取或代理任何 OAuth 憑證，也不提供共享或轉售額度用途**。
-> - **開源純淨版說明**：此為本機迭代至 `v0.14.2` 後的首次公開開源純淨版，全部 **34 個 Python 核心檔（30 支 `agy_webui/` ＋ 4 支 `cdp_core/`）皆為零依賴純文字源碼**，歡迎直接逐檔檢視。
+### 安裝一個 CLI 就能試用
 
-## 核心亮點
+選擇 [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) 或 [OpenAI Codex CLI](https://developers.openai.com/codex/cli/)。只使用本地模型可跳過本節。以下範例從官方網站下載，請在空白資料夾執行所選工具的步驟，先檢閱腳本，確認來源及內容後再執行。若公司政策限制腳本，請依管理員指引安裝。
 
-- **三引擎混合路由（`acp_pool.py` × `gemini_api.py` × `openai_client.py`）**：可同時整合 **Antigravity CLI (`agy acp`)**、**Google AI Studio (`Gemini REST API`)** 與 **本地 OpenAI 相容模型**（`llama.cpp` / `Ollama` / `LM Studio`），日常探勘與壓縮可分流本地 0 雲端額度。
-- **三層星雲記憶 ＋ AutoDream（`memory_engine.py`）**：結合輕量 `MEMORY.md` 索引、3D 記憶星海圖譜與主題筆記層，並支援排程自動整理記憶。
-- **免隧道 Discord 遙控（`discord_bridge.py`）**：純 Python stdlib 直連 Discord Gateway v10 與 REST API（免開公網埠、免 ngrok），支援混合語境旁聽、所有者控制台與 `AGY_DISCORD_BOT_TOKEN` 環境變數注入。
-- **Reddit／多源情報雷達 ＋ 靜默無痕 CDP 讀頁（`reddit_radar.py`、`web_search_free.py`、`local_harness.py`、`cdp_core/`）**：免 API Key 聯網查證、內建反網頁提示詞注入隔離，內附純標準庫 `cdp_core` 並強制以無痕隔離 `BrowserContext` 讀頁（Fail-Closed，絕不共用已登入 Chrome 分頁；註：Chrome 136+ 開啟 `--remote-debugging-port=9222` 需搭配獨立 `--user-data-dir`）。
-- **互動沙盒 Canvas 抽屜 ＆ 檔案預覽室（`local_canvas_drawer.js`、`file_preview_studio.js`）**：於隔離沙盒 `iframe` 呈現 HTML／SVG／Markdown 產物（無同源 Blob 逃逸），搭配多引述批註與訊息釘選。
-- **被動式 Prompt Cache TTL 估測與冷啟動告警（`cache_ttl.py`、`analytics_engine.py`）**：0 額外探針 Token，即時追蹤快取命中率、估測模型家族 TTL 視窗並在冷啟動或快取漂移時提醒。
+**Windows PowerShell** 可選用下方其中一組。Codex 另見 [Windows 部署文件](https://learn.chatgpt.com/docs/enterprise/windows-deployment)。
 
-## 平台支援狀態
-
-| 作業系統 | 支援狀態 | 說明 |
-| --- | --- | --- |
-| **Windows 10 / 11** | ✅ 已實測 | 主力開發與日常運行環境（`start_webui.bat`） |
-| **Linux** | 🧪 實驗性支援 | 已完成 POSIX 相容修復（`start_webui.sh`，無 Win32 匯入崩潰），歡迎回報實測問題或提 PR |
-| **macOS** | ⚪ 尚未實測 | 理論上支援 Python 3.10+（`start_webui.sh`），尚未在實機驗證 |
-
-## 前置需求（剛安裝 AGY CLI 的新朋友請看這裡）
-1. 已安裝並登入 **Antigravity CLI (`agy`)**（可於 [antigravity.google](https://antigravity.google/) 安裝，並在終端機測試 `agy --version` 確認可執行）。
-2. 已安裝 **Python 3.10+**（核心功能**完全不需 `pip install`** 任何套件，也不需 Node.js）。
-3. **純選配外部依賴（非系統預附、本壓縮檔未內附；不裝也能 100% 正常使用核心對話）**：
-   - **影片抽幀／內嵌字幕／轉檔（`videoPrep` 模組，分享版預設關閉）**：需另行安裝 `ffmpeg`：
-     - Windows: `winget install Gyan.FFmpeg`
-     - Ubuntu/Debian: `sudo apt install ffmpeg`
-     - macOS: `brew install ffmpeg`
-   - **影片本機 CPU 離線語音聽寫／畫面 OCR 校正（0 雲端額度）**：選配 `pip install sherpa-onnx`（聽寫）與 `pip install rapidocr Pillow`（PP-OCRv6 畫面 OCR），皆純 CPU 運行、未安裝時自動結構化略過，完全不報錯。
-   - **高速全文檢索 `rg` (`ripgrep`)**：CLI / Agent 大型專案搜尋加速選配：
-     - Windows: `winget install BurntSushi.ripgrep.MSVC`
-     - Ubuntu/Debian: `sudo apt install ripgrep`
-     - macOS: `brew install ripgrep`
-   - **本地 OpenAI 相容模型（`llama.cpp` / `Ollama` / `LM Studio`）**：可於右上角 `⚙️ 設定` 開啟「本地 OpenAI 模型」與「本地隨堂解惑 × 免費聯網查證」模組（嚴守 Zero-Local-First：沒有本地模型時所有雲端功能完全不受影響）。
-   - **Discord 機器人橋接器（選配，零外部依賴）**：純 Python stdlib 直連 Discord Gateway v10 與 REST API，未填 Bot Token 預設停用不連線；可於右上角 `⚙️ 設定` 隨時啟用，或透過環境變數 `AGY_DISCORD_BOT_TOKEN` 注入憑證。
-   - 右上角 **⚙️ 設定** 內建 `🔍 本機外部依賴偵測` 條，開啟即即時顯示 `ffmpeg`、`sherpa-onnx`、`rapidocr`、`rg` 與本地模型是否就緒。
-
-## 快速啟動
-
-```bash
-git clone https://github.com/saltfish-OuO/agy-webui.git
-cd agy-webui
+```powershell
+# AGY
+Invoke-WebRequest -UseBasicParsing -Uri https://antigravity.google/cli/install.ps1 -OutFile .\agy-install.ps1
+notepad .\agy-install.ps1
+# 確認後再執行
+.\agy-install.ps1
 ```
 
-- **Windows**：雙擊 `start_webui.bat`，或執行：
-  ```powershell
-  python agy_webui/server.py --cwd "<你的工作目錄>" --port 8765
-  ```
-- **Linux / macOS**：
-  ```bash
-  chmod +x start_webui.sh
-  ./start_webui.sh
-  ```
-- 可透過環境變數 `AGY_WEBUI_PORT` 自訂埠號、`AGY_DATA_DIR` 自訂資料目錄，啟動後用瀏覽器開啟 `http://127.0.0.1:8765/`。
-- 首次開箱預設為清爽的**專業中性精簡模式**，並提供 **12 個可拆卸擴充模組**（`profile.example.json`：額度與數據分析、後台任務與本機程序監視窗、知識記憶庫、排程與早報、系統總覽、影片抽幀預處理、跨端委託單、本地模型、本地隨堂解惑、角色檔案館、多 Agent 討論室、懸浮聊天小窗），皆可於右上角 **⚙️ 設定** 隨時一鍵開關。
+```powershell
+# Codex
+Invoke-WebRequest -UseBasicParsing -Uri https://chatgpt.com/codex/install.ps1 -OutFile .\codex-install.ps1
+notepad .\codex-install.ps1
+# 確認後再執行
+.\codex-install.ps1
+```
 
-## 安全模型與免責聲明
-- 本專案設計為**本機單人開發工作台**，預設僅綁定 `127.0.0.1`（非 loopback 綁定預設拒絕啟動）；若需遠端連線建議保持 `127.0.0.1` 並搭配 **Tailscale**、**Cloudflare Tunnel + Access** 或 **SSH Port Forwarding**。
-- 內建 `X-AGY-Token` CSRF 與 `Host`/`Origin` 白名單、SSRF 逐跳私網 IP 守衛、39 鍵子程序環境變數白名單、`_redact_secrets()` 輸出脫敏，以及工作區沙箱化本地模型工具。
-- 詳見 [SECURITY.md](./SECURITY.md) 與 [LICENSE](./LICENSE)（Apache-2.0）。
+**Linux 或 macOS** 可在終端機選用一組。
 
-## 首次使用或交給你的 Agent 升級
-- **首次客製**：請你的 Agent 閱讀 [AGENT_HANDOFF.md](./AGENT_HANDOFF.md)。
-- **從舊版無痛升級（自動偵測有無魔改）**：把本資料夾丟進你的工作區，直接請你的 Agent 依照 [UPGRADE_GUIDE.md](./UPGRADE_GUIDE.md) 升級（嚴格保留你的 `agy_webui/data/` 個人紀錄與設定！）。
-- **新版亮點**：詳見 [CHANGELOG.md](./CHANGELOG.md)。
-- **本機驗證**：隨時可跑 `python agy_webui/smoke_test.py` 進行 5 秒健康快篩。
+```sh
+# AGY
+curl -fsSL https://antigravity.google/cli/install.sh -o agy-install.sh
+less agy-install.sh
+bash agy-install.sh
+```
 
-> ⚠️ **舊版升級提醒**：`v0.12.0` 及以前的版本存在已知 Bug（排程器未檢查模組開關、Windows 工具執行閃框、日記自動壓縮誤觸發），建議升級至 **`v0.14.2`**。
+```sh
+# Codex
+curl -fsSL https://chatgpt.com/codex/install.sh -o codex-install.sh
+less codex-install.sh
+sh codex-install.sh
+```
+
+**關閉再重開終端機**，依序執行所選的那一列，跟著官方登入流程完成授權。
+
+| 引擎 | 確認安裝 | 登入 | 核對登入 |
+|---|---|---|---|
+| AGY | `agy --version` | `agy login` | `agy login --status` |
+| Codex | `codex --version` | `codex login` | `codex login status` |
+
+若找不到指令，Windows 執行 `where.exe agy` 或 `where.exe codex`，其他平台執行 `command -v agy` 或 `command -v codex`。無結果時請依安裝器提示更新 PATH，重開終端機及工作台。Windows 若 npm 的 PowerShell 啟動檔被擋，可在命令提示字元試 `codex.cmd --version`。看到版本號後仍無法對話，先核對登入與帳號額度，再從新對話送出「請只回覆 OK」。
+
+### 重啟與附件
+
+在原安裝目錄執行 `.\start_webui.bat --restart` 或 `sh start_webui.sh --restart`。若曾指定 `--port`，請帶入同一個埠號。先完成工作、清空佇列、關閉手機入口。舊預覽版請用 Ctrl+C 手動停止。桌面 AGY、Codex 的「原檔路徑」每檔上限 500 MiB，內嵌圖文訊息合計 16 MiB。詳見[操作指南](DAILY_GUIDE.md)與[安全說明](SECURITY.md)。
+
+## 從 0.14 過來要注意什麼
+
+- 可匯入符合格式的 AGY、Codex 對話名稱、封存、置頂、工作區內排序、表情和可核對的訊息釘選。另可用 `--local-chats` 選擇匯入本地對話與支援的圖片。舊排程、權限、帳密、本地模型對話與獨立 Claude Code 資料不會自動搬移。
+- 仍需要記憶星海、人格日記、雙窗、跨引擎派工、獨立 Claude Code 或 Gemini REST 入口時，請保留舊版。新版 Discord 僅提供單向 Webhook 通知。
+- 手機配對需另裝 `app/requirements-mobile.txt` 的套件。先在可信任的私人網路測試。實體手機和不同路由器的相容性仍需回報。
+
+## 從原始碼重建
+
+在原始碼包的根目錄使用 Python 3.10 以上版本依序執行下列指令。一般使用者直接下載使用者包即可。
+
+    python -B -S -X utf8 scripts/smoke_test.py
+    python -B -X utf8 -m unittest discover -s tests
+    python -B -S -X utf8 scripts/build_release.py --source
+
+兩份 ZIP 和各自的 SHA-256 會放進原始碼目錄下的 _previews 資料夾。使用者包內含程式、文件、授權與檔案雜湊清單。原始碼包另外收錄測試、CI 和打包腳本。請逐一檢查要公開的成品，避免直接上傳開發目錄。
+
+## 資料與權限
+
+桌面端預設僅限本機，請勿直接對外開放。手機配對後可讀取對話，並沿用該對話已有的任務權限。只給信任的工作區開啟高權限。送出前請檢查圖片、選頁和附檔。聊天資料、工作區檔案、CLI 歷史和瀏覽器設定分開保存。切回舊版無法撤銷已執行的檔案變更。
+
+回報問題請提供系統、Python 和 CLI 版本、重現步驟及去識別截圖。請勿上傳本機 data、工作區、登入資料或配對碼。
+
+[授權](LICENSE) · [第三方元件](THIRD_PARTY.md)

@@ -1,0 +1,40 @@
+dialog.briefings{width:min(910px,96vw);height:min(800px,94dvh);font-size:14px;color-scheme:dark}
+.br-grid{display:grid;grid-template-columns:215px minmax(0,1fr);gap:15px;align-items:start;margin-top:8px}
+.br-items,.br-pane,.br-pane label{display:flex;flex-direction:column;gap:10px;min-width:0}
+.br-pane label{gap:6px}
+.br-pane label[hidden]{display:none}
+.br-items{overflow:auto;max-height:540px}
+.br-item{font:inherit;cursor:pointer;display:grid;gap:5px;text-align:left;background:#151f30;color:#d8e7fa;border:1px solid #2b3d56;padding:12px;border-radius:9px;overflow-wrap:anywhere}
+.br-item:hover,.br-item[aria-current=true]{background:#18324b;border-color:#51cbbd}
+.br-item small{color:#84dece}
+.br-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.briefings textarea,.briefings input,.briefings select{width:100%;min-width:0;box-sizing:border-box;margin:0;font:inherit}
+.briefings textarea{padding:9px 10px;background:#101828;color:inherit;border:1px solid #384860;border-radius:8px;resize:vertical;line-height:1.5}
+.briefings input[type=checkbox]{width:auto;accent-color:#22ab99}
+.briefings pre{font:inherit;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.briefings a{color:#8bcaff;overflow-wrap:anywhere;padding-top:9px;border-top:1px solid #34425a}
+.br-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;overflow-wrap:anywhere;margin:6px 0}
+.br-row label{flex-direction:row;align-items:center}
+.br-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:0}
+.br-days label{justify-content:center;cursor:pointer}
+.br-pane h3{margin:0}
+.br-actions{position:sticky;bottom:0;background:#151f30;padding:9px 0 4px;margin:0;border-top:1px solid #344661}
+.br-actions .btn.sm{min-height:36px}
+.br-actions .btn.sm:nth-child(3){margin-left:auto;color:#ffb0ae}
+.br-days label{border:1px solid #344661;border-radius:6px;padding:5px 8px}
+.br-days label:has(:checked){background:#143345;color:#99eddb}
+.briefings [role=status]{color:#83e3d8}
+.briefings .btn.sm{height:auto;min-height:29px}
+@media(max-width:650px){
+  .br-grid{grid-template-columns:minmax(0,1fr);gap:10px}
+  .briefings .ins-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .briefings .ins-controls .btn.sm{min-height:33px}
+  .br-items{flex-direction:row;max-height:104px;align-items:center}
+  .br-item{min-width:132px;padding:6px}
+  .br-days{gap:4px}
+  .br-days label{padding:5px 0;min-height:34px;gap:3px}
+  .br-actions{gap:5px}
+  .br-actions .btn.sm{min-height:40px;padding:5px}
+  .br-pane{gap:8px}
+  dialog.briefings{padding:10px}
+}
