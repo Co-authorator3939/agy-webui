@@ -635,7 +635,7 @@ export async function refreshQuota(provider, reuse = false, force = false) {
   $("quotaRefreshBtn").setAttribute("aria-busy", "true");
   const changed = lastQuotaProvider !== provider;
   lastQuotaProvider = provider || "agy";
-  $("accountBtn").hidden = lastQuotaProvider === "strata";
+  $("accountBtn").hidden = ["strata", "claude"].includes(lastQuotaProvider);
   if (changed || !lastQuotaData) {
     lastQuotaData = null;
     showAccount(lastQuotaProvider === "strata" ? "本地模型" : lastQuotaProvider.toUpperCase());

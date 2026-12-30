@@ -230,6 +230,78 @@ class ClaudeProviderUnitTest(unittest.TestCase):
             self.assertEqual(cancel_events[-1]["stopReason"], "cancelled")
 
 
+    def test_bypass_permissions_not_persisted_globally(self) -> None:
+        rec1 = self.engine.create_session(str(self.base), "Bypass session")
+        sid1 = rec1["id"]
+        with mock.patch.dict(os.environ, {"AGY_CLAUDE_ALLOW_BYPASS": "1"}, clear=False):
+            self.engine.set_config(sid1, "permission_mode", "bypassPermissions")
+            # A newly created session must NOT inherit bypassPermissions
+            rec2 = self.engine.create_session(str(self.base), "New session")
+            opts2 = {o["id"]: o["currentValue"] for o in self.engine.build_config_options(rec2["id"])}
+            self.assertNotEqual(opts2["permission_mode"], "bypassPermissions")
+            # Even if _prefs.json is manually tampered with bypassPermissions, ignore it
+            self.engine._prefs_path.write_text(json.dumps({"permissionMode": "bypassPermissions"}), encoding="utf-8")
+            rec3 = self.engine.create_session(str(self.base), "Tampered pref session")
+            opts3 = {o["id"]: o["currentValue"] for o in self.engine.build_config_options(rec3["id"])}
+            self.assertNotEqual(opts3["permission_mode"], "bypassPermissions")
+
+    def test_result_error_emits_failed_and_cleans_up(self) -> None:
+        mock_cli = self.base / "mock_err.py"
+        mock_cli.write_text(
+            textwrap.dedent(
+                """\
+                import json, sys
+                sys.stdin.read()
+                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [], "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3}}}), flush=True)
+                print(json.dumps({"type": "result", "is_error": True, "result": "boom", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3}}), flush=True)
+                """
+            ),
+            encoding="utf-8",
+        )
+        rec = self.engine.create_session(str(self.base), "Error test")
+        sid = rec["id"]
+        with mock.patch.object(nc, "find_claude_binary", return_value=str(mock_cli)), \
+             mock.patch.object(nc, "_wrap_cli_cmd", side_effect=lambda _b, a: [sys.executable, str(mock_cli), *a]):
+            events = list(self.engine.stream_chat(sid, str(self.base), "Trigger", [], lambda: False))
+        err_ev = events[-1]
+        self.assertEqual(err_ev["type"], "error")
+        self.assertTrue(err_ev.get("failed"))
+        self.assertEqual(err_ev["error"], "boom")
+        # Usage emitted exactly once (no double counting) and contains cachedTokens
+        usage_evs = [e for e in events if e["type"] == "usage"]
+        self.assertEqual(len(usage_evs), 1)
+        self.assertEqual(usage_evs[0]["stats"]["inputTokens"], 10)
+        self.assertEqual(usage_evs[0]["stats"]["outputTokens"], 5)
+        self.assertEqual(usage_evs[0]["stats"]["cachedTokens"], 3)
+
+    def test_large_prompt_and_heavy_stderr_do_not_deadlock(self) -> None:
+        mock_cli = self.base / "mock_big.py"
+        mock_cli.write_text(
+            textwrap.dedent(
+                """\
+                import json, sys
+                # Emit >128KB to stderr while reading stdin to test async draining
+                sys.stderr.write("E" * 131072)
+                sys.stderr.flush()
+                data = sys.stdin.read()
+                print(json.dumps({"type": "result", "subtype": "success", "usage": {"input_tokens": len(data), "output_tokens": 1}}), flush=True)
+                """
+            ),
+            encoding="utf-8",
+        )
+        rec = self.engine.create_session(str(self.base), "Big IO")
+        sid = rec["id"]
+        big_prompt = "X" * 100000
+        with mock.patch.object(nc, "find_claude_binary", return_value=str(mock_cli)), \
+             mock.patch.object(nc, "_wrap_cli_cmd", side_effect=lambda _b, a: [sys.executable, str(mock_cli), *a]):
+            events = list(self.engine.stream_chat(sid, str(self.base), big_prompt, [], lambda: False))
+        self.assertEqual(events[-1]["type"], "done")
+        usage_evs = [e for e in events if e["type"] == "usage"]
+        self.assertEqual(len(usage_evs), 1)
+        self.assertEqual(usage_evs[0]["stats"]["inputTokens"], len(big_prompt))
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -445,7 +445,7 @@ class NativeClaudeEngine:
         if effort not in _VALID_EFFORTS:
             effort = "default"
         perm = raw.get("permissionMode", "plan")
-        if perm not in _allowed_perm_modes():
+        if perm == "bypassPermissions" or perm not in _allowed_perm_modes():
             perm = "plan"
         return {"model": model, "effort": effort, "permissionMode": perm}
 
@@ -460,7 +460,7 @@ class NativeClaudeEngine:
             if prefs.get("effort") != value:
                 prefs["effort"] = value
                 changed = True
-        elif config_id == "permission_mode" and value in _allowed_perm_modes():
+        elif config_id == "permission_mode" and value in _allowed_perm_modes() and value != "bypassPermissions":
             if prefs.get("permissionMode") != value:
                 prefs["permissionMode"] = value
                 changed = True
@@ -858,25 +858,46 @@ class NativeClaudeEngine:
             self._update_pref_locked(config_id, val)
         return self.build_config_options(sid)
 
+    def _safe_jsonl_path(self, raw_path: str) -> Path | None:
+        if not raw_path:
+            return None
+        try:
+            root = self._claude_projects_dir.resolve()
+            jp = Path(raw_path)
+            if not jp.is_file() or jp.is_symlink():
+                return None
+            resolved = jp.resolve()
+            if not resolved.is_relative_to(root):
+                return None
+            return resolved
+        except OSError:
+            return None
+
     def history_revision(self, sid: str) -> str:
+        import hashlib
         parts: list[str] = []
+        sess: dict[str, Any] | None = None
         try:
             p = self._session_path(sid)
-            if p.is_file():
+            if p.is_file() and not p.is_symlink():
                 st = p.stat()
                 parts.append(f"w:{st.st_mtime_ns}:{st.st_size}")
         except (ValueError, OSError):
             pass
         with self._lock:
             native = self._cli_index.get(sid)
-        jp = Path(str((native or {}).get("jsonlPath") or ""))
-        if jp.is_file() and not jp.is_symlink():
+            if not native:
+                sess = self._read_session_locked(sid)
+        jp = self._safe_jsonl_path(str((native or {}).get("jsonlPath") or (sess or {}).get("jsonlPath") or ""))
+        if jp is not None:
             try:
                 st = jp.stat()
                 parts.append(f"c:{st.st_mtime_ns}:{st.st_size}")
             except OSError:
                 pass
-        return "|".join(parts)
+        if not parts:
+            return ""
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
 
     def _read_cli_jsonl_messages(self, jsonl_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         msgs: list[dict[str, Any]] = []
@@ -970,11 +991,10 @@ class NativeClaudeEngine:
         msgs: list[dict[str, Any]] = []
         stats: dict[str, Any] = {"model": str((sess or {}).get("rawModel") or (sess or {}).get("model") or "Claude"), "ctxUsed": None, "ctxMax": 200000, "cacheHitPct": None}
 
-        if jp_str:
-            jp = Path(jp_str)
-            if jp.is_file() and not jp.is_symlink():
-                msgs, cli_stats = self._read_cli_jsonl_messages(jp)
-                stats.update({k: v for k, v in cli_stats.items() if v is not None and v != ""})
+        jp = self._safe_jsonl_path(jp_str)
+        if jp is not None:
+            msgs, cli_stats = self._read_cli_jsonl_messages(jp)
+            stats.update({k: v for k, v in cli_stats.items() if v is not None and v != ""})
 
         if not msgs and sess and isinstance(sess.get("messages"), list):
             msgs = list(sess["messages"])
@@ -1001,6 +1021,7 @@ class NativeClaudeEngine:
         with self._lock:
             try:
                 p = self._session_path(sid)
+                self._webui_meta_cache.pop(str(p), None)
                 if p.is_file():
                     p.unlink()
             except (ValueError, OSError):
@@ -1118,14 +1139,19 @@ class NativeClaudeEngine:
             return
 
         yield {"type": "sent"}
-        try:
-            if proc.stdin is not None:
-                proc.stdin.write(prompt_text)
-                proc.stdin.close()
-        except OSError:
-            pass
 
         ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        stderr_chunks: list[str] = []
+        stderr_len = 0
+        stderr_limit = 16384
+
+        def _write_stdin() -> None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(prompt_text)
+                    proc.stdin.close()
+            except OSError:
+                pass
 
         def _read_stdout() -> None:
             try:
@@ -1137,179 +1163,201 @@ class NativeClaudeEngine:
             finally:
                 ev_q.put(("eof", None))
 
+        def _read_stderr() -> None:
+            nonlocal stderr_len
+            try:
+                if proc.stderr is None:
+                    return
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk)
+                    stderr_len += len(chunk)
+                    while stderr_len > stderr_limit and len(stderr_chunks) > 1:
+                        stderr_len -= len(stderr_chunks.pop(0))
+            except Exception:
+                pass
+
+        writer = threading.Thread(target=_write_stdin, name=f"claude-stdin-{sid[:8]}", daemon=True)
         reader = threading.Thread(target=_read_stdout, name=f"claude-stdout-{sid[:8]}", daemon=True)
+        err_reader = threading.Thread(target=_read_stderr, name=f"claude-stderr-{sid[:8]}", daemon=True)
+        writer.start()
         reader.start()
+        err_reader.start()
 
         acc_text: list[str] = []
         acc_thought: list[str] = []
         acc_tools: list[dict[str, Any]] = []
         raw_model = str(sess.get("rawModel") or "")
         latest_stats: dict[str, Any] = {}
+        emitted_usage = False
+        result_error: str | None = None
         new_csid = str(sess.get("claudeSessionId") or "")
         got_deltas = False
         cancelled = False
+        rc: int | None = None
 
-        while True:
-            if not cancelled and stopping():
-                cancelled = True
-                _terminate_proc_tree(proc)
-                break
-            try:
-                kind, item = ev_q.get(timeout=0.1)
-            except queue.Empty:
-                if proc.poll() is not None and not reader.is_alive():
+        def _build_usage_stats(u: dict[str, Any]) -> dict[str, Any]:
+            inp = int(u.get("input_tokens") or 0)
+            out_tok = int(u.get("output_tokens") or 0)
+            cache_r = int(u.get("cache_read_input_tokens") or 0)
+            cache_c = int(u.get("cache_creation_input_tokens") or 0)
+            ctx_used = inp + cache_r + cache_c
+            return {
+                "model": raw_model or "Claude",
+                "inputTokens": inp,
+                "outputTokens": out_tok,
+                "cachedTokens": cache_r,
+                "cacheReadTokens": cache_r,
+                "ctxUsed": ctx_used if ctx_used > 0 else None,
+                "ctxMax": 200000,
+                "cacheHitPct": round(cache_r * 100.0 / ctx_used, 1) if ctx_used > 0 else None,
+            }
+
+        try:
+            while True:
+                if not cancelled and stopping():
+                    cancelled = True
+                    _terminate_proc_tree(proc)
                     break
-                continue
-            if kind == "eof":
-                break
-            if kind == "err":
-                continue
-            line = str(item or "").strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(ev, dict):
-                continue
+                try:
+                    kind, item = ev_q.get(timeout=0.1)
+                except queue.Empty:
+                    if proc.poll() is not None and not reader.is_alive():
+                        break
+                    continue
+                if kind == "eof":
+                    break
+                if kind == "err":
+                    continue
+                line = str(item or "").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
 
-            if ev.get("session_id"):
-                cand = str(ev["session_id"]).strip()
-                if _SAFE_CLI_UUID_RE.fullmatch(cand):
-                    new_csid = cand
+                if ev.get("session_id"):
+                    cand = str(ev["session_id"]).strip()
+                    if _SAFE_CLI_UUID_RE.fullmatch(cand):
+                        new_csid = cand
 
-            etype = str(ev.get("type") or "")
-            if etype == "stream_event":
-                inner = ev.get("event") if isinstance(ev.get("event"), dict) else {}
-                itype = str(inner.get("type") or "")
-                if itype == "content_block_delta":
-                    delta = inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
-                    dtype = str(delta.get("type") or "")
-                    if dtype == "text_delta" and delta.get("text"):
-                        got_deltas = True
-                        chunk = str(delta["text"])
-                        acc_text.append(chunk)
-                        yield {"type": "text", "text": chunk}
-                    elif dtype == "thinking_delta" and delta.get("thinking"):
-                        chunk = str(delta["thinking"])
-                        acc_thought.append(chunk)
-                        yield {"type": "thought", "text": chunk}
-            elif etype == "assistant":
-                msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
-                if msg.get("model"):
-                    raw_model = str(msg["model"])
-                u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
-                if u:
-                    inp = int(u.get("input_tokens") or 0)
-                    out_tok = int(u.get("output_tokens") or 0)
-                    cache_r = int(u.get("cache_read_input_tokens") or 0)
-                    cache_c = int(u.get("cache_creation_input_tokens") or 0)
-                    ctx_used = inp + cache_r + cache_c
-                    latest_stats = {
-                        "model": raw_model or "Claude",
-                        "inputTokens": inp,
-                        "outputTokens": out_tok,
-                        "cacheReadTokens": cache_r,
-                        "ctxUsed": ctx_used if ctx_used > 0 else None,
-                        "ctxMax": 200000,
-                        "cacheHitPct": round(cache_r * 100.0 / ctx_used, 1) if ctx_used > 0 else None,
-                    }
-                    yield {"type": "usage", "stats": latest_stats}
-                content = msg.get("content")
-                if isinstance(content, list):
-                    for blk in content:
-                        if not isinstance(blk, dict):
-                            continue
-                        bt = blk.get("type")
-                        if bt == "text" and blk.get("text") and not got_deltas:
-                            chunk = str(blk["text"])
+                etype = str(ev.get("type") or "")
+                if etype == "stream_event":
+                    inner = ev.get("event") if isinstance(ev.get("event"), dict) else {}
+                    itype = str(inner.get("type") or "")
+                    if itype == "content_block_delta":
+                        delta = inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
+                        dtype = str(delta.get("type") or "")
+                        if dtype == "text_delta" and delta.get("text"):
+                            got_deltas = True
+                            chunk = str(delta["text"])
                             acc_text.append(chunk)
                             yield {"type": "text", "text": chunk}
-                        elif bt == "tool_use":
-                            tname = str(blk.get("name") or "tool")
-                            prev = _format_tool_preview(blk.get("input"))
-                            tinfo = {
-                                "callId": str(blk.get("id") or uuid.uuid4().hex[:8]),
-                                "title": f"{tname}: {prev}" if prev else tname,
-                                "kind": tname,
-                                "status": "done",
-                            }
-                            acc_tools.append(tinfo)
-                            yield {"type": "tool", **tinfo}
-            elif etype == "result":
-                u = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-                if u:
-                    inp = int(u.get("input_tokens") or 0)
-                    out_tok = int(u.get("output_tokens") or 0)
-                    cache_r = int(u.get("cache_read_input_tokens") or 0)
-                    cache_c = int(u.get("cache_creation_input_tokens") or 0)
-                    ctx_used = inp + cache_r + cache_c
-                    latest_stats = {
-                        "model": raw_model or "Claude",
-                        "inputTokens": inp,
-                        "outputTokens": out_tok,
-                        "cacheReadTokens": cache_r,
-                        "ctxUsed": ctx_used if ctx_used > 0 else None,
-                        "ctxMax": 200000,
-                        "cacheHitPct": round(cache_r * 100.0 / ctx_used, 1) if ctx_used > 0 else None,
-                    }
-                    yield {"type": "usage", "stats": latest_stats}
-                if ev.get("is_error") and ev.get("result"):
-                    yield {"type": "error", "error": str(ev["result"])}
-
-        stderr_txt = ""
-        try:
-            if proc.stderr is not None:
-                stderr_txt = proc.stderr.read().strip()
-        except Exception:
-            pass
+                        elif dtype == "thinking_delta" and delta.get("thinking"):
+                            chunk = str(delta["thinking"])
+                            acc_thought.append(chunk)
+                            yield {"type": "thought", "text": chunk}
+                elif etype == "assistant":
+                    msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                    if msg.get("model"):
+                        raw_model = str(msg["model"])
+                    u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                    if u:
+                        latest_stats = _build_usage_stats(u)
+                    content = msg.get("content")
+                    if isinstance(content, list):
+                        for blk in content:
+                            if not isinstance(blk, dict):
+                                continue
+                            bt = blk.get("type")
+                            if bt == "text" and blk.get("text") and not got_deltas:
+                                chunk = str(blk["text"])
+                                acc_text.append(chunk)
+                                yield {"type": "text", "text": chunk}
+                            elif bt == "tool_use":
+                                tname = str(blk.get("name") or "tool")
+                                prev = _format_tool_preview(blk.get("input"))
+                                tinfo = {
+                                    "callId": str(blk.get("id") or uuid.uuid4().hex[:8]),
+                                    "title": f"{tname}: {prev}" if prev else tname,
+                                    "kind": tname,
+                                    "status": "done",
+                                }
+                                acc_tools.append(tinfo)
+                                yield {"type": "tool", **tinfo}
+                elif etype == "result":
+                    u = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+                    if u:
+                        latest_stats = _build_usage_stats(u)
+                    if latest_stats and not emitted_usage:
+                        emitted_usage = True
+                        yield {"type": "usage", "stats": latest_stats}
+                    if ev.get("is_error") and ev.get("result"):
+                        result_error = str(ev["result"])
+                        break
         finally:
-            reader.join(timeout=1.0)
-            for pipe in (proc.stdout, proc.stderr):
+            if proc.poll() is None:
+                _terminate_proc_tree(proc)
+            try:
+                rc = proc.wait(timeout=3.0)
+            except Exception:
+                rc = proc.poll()
+            for th in (writer, reader, err_reader):
+                th.join(timeout=1.0)
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 if pipe is not None:
                     try:
                         pipe.close()
                     except OSError:
                         pass
-        rc = proc.wait()
 
-        # Persist turn to local session metadata JSON
-        now_str = time.strftime("%Y-%m-%d %H:%M")
-        with self._lock:
-            sess = self._ensure_session_locked(sid, cwd=cwd)
-            if new_csid:
-                sess["claudeSessionId"] = new_csid
-            if not cancelled and rc == 0:
-                sess["started"] = True
-            if raw_model:
-                sess["rawModel"] = raw_model
-            if sess.get("title") in ("", "新對話 (CLAUDE)") and text:
-                sess["title"] = text.strip().splitlines()[0][:64]
-            sess["updatedAt"] = now_str
-            msgs = list(sess.get("messages") or [])
-            msgs.append({"role": "user", "text": text, "ts": now_str})
-            if acc_text or acc_thought or acc_tools:
-                entry: dict[str, Any] = {
-                    "role": "assistant",
-                    "text": "".join(acc_text),
-                    "ts": now_str,
-                    "model": raw_model or sess.get("model") or "Claude",
-                }
-                if acc_thought:
-                    entry["thought"] = "".join(acc_thought)
-                if acc_tools:
-                    entry["tools"] = acc_tools
-                if latest_stats:
-                    entry["stats"] = latest_stats
-                msgs.append(entry)
-            sess["messages"] = msgs[-200:]
-            self._write_session_locked(sess)
+            # Persist turn to local session metadata JSON
+            now_str = time.strftime("%Y-%m-%d %H:%M")
+            with self._lock:
+                sess = self._ensure_session_locked(sid, cwd=cwd)
+                if new_csid:
+                    sess["claudeSessionId"] = new_csid
+                if not cancelled and result_error is None and rc == 0:
+                    sess["started"] = True
+                if raw_model:
+                    sess["rawModel"] = raw_model
+                if sess.get("title") in ("", "新對話 (CLAUDE)") and text:
+                    sess["title"] = text.strip().splitlines()[0][:64]
+                sess["updatedAt"] = now_str
+                msgs = list(sess.get("messages") or [])
+                msgs.append({"role": "user", "text": text, "ts": now_str})
+                if acc_text or acc_thought or acc_tools:
+                    entry: dict[str, Any] = {
+                        "role": "assistant",
+                        "text": "".join(acc_text),
+                        "ts": now_str,
+                        "model": raw_model or sess.get("model") or "Claude",
+                    }
+                    if acc_thought:
+                        entry["thought"] = "".join(acc_thought)
+                    if acc_tools:
+                        entry["tools"] = acc_tools
+                    if latest_stats:
+                        entry["stats"] = latest_stats
+                    msgs.append(entry)
+                sess["messages"] = msgs[-200:]
+                self._write_session_locked(sess)
 
+        stderr_txt = "".join(stderr_chunks).strip()
+        if latest_stats and not emitted_usage and not cancelled:
+            yield {"type": "usage", "stats": latest_stats}
         if cancelled:
             yield {"type": "done", "stopReason": "cancelled"}
             return
-        if rc != 0 and not acc_text:
+        if result_error is not None:
+            yield {"type": "error", "failed": True, "error": result_error}
+            return
+        if rc not in (0, None) and not acc_text:
             err_msg = stderr_txt[:500] if stderr_txt else f"Claude Code CLI 異常結束（exit code {rc}）"
             yield {"type": "error", "failed": True, "error": err_msg}
             return
